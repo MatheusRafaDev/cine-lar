@@ -66,6 +66,14 @@ if (-not $resolvedPackage.StartsWith($resolvedRoot, [System.StringComparison]::O
 Write-Host "[1/5] Compilando React TV App..." -ForegroundColor Cyan
 Push-Location $reactDir
 try {
+    # Detecta automaticamente o IP local do servidor na rede (ex: 192.168.15.9) para embutir na TV
+    $localIp = (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { 
+        ($_.IPAddress -like "192.168.*" -or $_.IPAddress -like "10.*") -and $_.IPAddress -ne "127.0.0.1" 
+    } | Select-Object -First 1).IPAddress
+    if ($localIp) {
+        $env:VITE_SERVER_HOST = $localIp
+        Write-Host "Servidor local detectado: $localIp (VITE_SERVER_HOST=$localIp)" -ForegroundColor Green
+    }
     npm run build
     if ($LASTEXITCODE -ne 0) {
         throw "A compilacao do React TV falhou (codigo $LASTEXITCODE)."

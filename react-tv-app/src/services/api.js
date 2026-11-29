@@ -175,12 +175,70 @@ export function getServerUrl() {
   return `http://${DEFAULT_HOST}:${DEFAULT_PORT}`;
 }
 
+let isDiscovering = false;
+export async function discoverServerOnNetwork() {
+  if (isDiscovering) return false;
+  isDiscovering = true;
+  try {
+    const currentUrl = getServerUrl();
+    let subnet = '192.168.15';
+    try {
+      const u = new URL(currentUrl);
+      const parts = u.hostname.split('.');
+      if (parts.length === 4) {
+        subnet = `${parts[0]}.${parts[1]}.${parts[2]}`;
+      }
+    } catch (_) {}
+
+    const priorityIps = [9, 6, 2, 5, 4, 3, 7, 8, 10, 11, 12, 15, 20];
+    const candidateIps = [...new Set([...priorityIps, ...Array.from({ length: 30 }, (_, i) => i + 1)])];
+
+    const probeIp = async (lastOctet) => {
+      const testHost = `${subnet}.${lastOctet}`;
+      const testUrl = `http://${testHost}:${DEFAULT_PORT}/api/status`;
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const tid = ctrl ? setTimeout(() => ctrl.abort(), 1200) : null;
+      try {
+        const res = await fetch(testUrl, { signal: ctrl?.signal });
+        if (res.ok) {
+          const data = await res.json().catch(() => null);
+          if (data && (data.status === 'online' || data.name === 'Cinelar')) {
+            return testHost;
+          }
+        }
+      } catch (_) {
+      } finally {
+        if (tid) clearTimeout(tid);
+      }
+      return null;
+    };
+
+    for (let i = 0; i < candidateIps.length; i += 6) {
+      const batch = candidateIps.slice(i, i + 6);
+      const results = await Promise.all(batch.map(probeIp));
+      const found = results.find(Boolean);
+      if (found) {
+        console.log(`[API] Servidor Cine Lar localizado automaticamente em: ${found}`);
+        setStoredServerIp(found);
+        return true;
+      }
+    }
+    return false;
+  } catch (_) {
+    return false;
+  } finally {
+    isDiscovering = false;
+  }
+}
+
 export async function getServerStatus() {
   try {
     await request('/api/status');
     return true;
   } catch (_) {
-    return false;
+    // Se falhou ao conectar no endereço configurado, tenta auto-descobrir no subnet local
+    const discovered = await discoverServerOnNetwork();
+    return discovered;
   }
 }
 
