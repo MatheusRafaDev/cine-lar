@@ -349,6 +349,7 @@ export function MovieDetailsModal({
         poster,
         infoHash: best.infoHash,
         quality: best.quality || '1080p Full HD',
+        duration: details?.duration || movie?.duration || 0,
         isLocal: false,
         resumePosition: posToResume
       });
@@ -372,6 +373,7 @@ export function MovieDetailsModal({
           poster: selectedEpisode?.thumbnail || poster,
           infoHash: s.infoHash,
           quality: s.quality || '1080p Full HD',
+          duration: s.duration || details?.duration || movie?.duration || 0,
           isLocal: false,
           isSeries: true,
           season: selectedSeason,
@@ -392,6 +394,7 @@ export function MovieDetailsModal({
           poster,
           infoHash: s.infoHash,
           quality: s.quality || '1080p Full HD',
+          duration: s.duration || details?.duration || movie?.duration || 0,
           isLocal: false,
           resumePosition: resumePos
         });

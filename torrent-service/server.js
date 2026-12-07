@@ -437,8 +437,57 @@ function persistDownloads() {
 }
 
 // Gerenciamento de streaming sob demanda e liberacao automatica de recursos em segundo plano
+const STREAM_CACHE_FOLDER_NAME = '.cinelar-stream-cache';
 const activeStreamClients = new Map(); // infoHash -> count
 const streamIdleTimers = new Map(); // infoHash -> timeoutId
+const streamMediaDurations = new Map(); // infoHash -> duration in seconds
+
+function getStreamCacheBaseDir() {
+    if (SAVE_PATH) {
+        const preferred = path.join(SAVE_PATH, STREAM_CACHE_FOLDER_NAME);
+        try {
+            if (!fs.existsSync(preferred)) fs.mkdirSync(preferred, { recursive: true });
+            return preferred;
+        } catch (_) {}
+    }
+    const fallback = path.join(os.tmpdir(), 'cinelar-stream-cache');
+    try {
+        if (!fs.existsSync(fallback)) fs.mkdirSync(fallback, { recursive: true });
+    } catch (_) {}
+    return fallback;
+}
+
+function getStreamCacheDir(infoHash) {
+    const clean = String(infoHash || 'stream').replace(/[^a-f0-9]/gi, '').toLowerCase() || 'stream';
+    const dir = path.join(getStreamCacheBaseDir(), clean);
+    try {
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    } catch (_) {}
+    return dir;
+}
+
+function isInsideStreamCache(targetPath) {
+    if (!targetPath) return false;
+    const norm = path.resolve(targetPath).toLowerCase();
+    return norm.includes(`${path.sep}${STREAM_CACHE_FOLDER_NAME}`) || norm.includes(`${path.sep}cinelar-stream-cache`);
+}
+
+function cleanupStaleStreamCache() {
+    try {
+        const base = getStreamCacheBaseDir();
+        if (!fs.existsSync(base)) return;
+        for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
+            const hash = entry.name.toLowerCase();
+            if (!getActiveTorrent(hash) && !downloadsRegistry.has(hash)) {
+                try {
+                    fs.rmSync(path.join(base, entry.name), { recursive: true, force: true });
+                } catch (_) {}
+            }
+        }
+    } catch (_) {}
+}
+
+setImmediate(cleanupStaleStreamCache);
 
 function stopStreamingTorrent(infoHash) {
     if (streamIdleTimers.has(infoHash)) {
@@ -453,16 +502,27 @@ function stopStreamingTorrent(infoHash) {
         return;
     }
 
+    streamMediaDurations.delete(infoHash);
     const torrent = getActiveTorrent(infoHash);
+    const torrentPath = torrent?.path || meta?.savePath || '';
+    const isCacheStore = isInsideStreamCache(torrentPath);
+
     if (torrent) {
         console.log(`[Streaming] Encerrando torrent sob demanda inativo: "${torrent.name}" (${infoHash})`);
         try {
-            torrent.destroy({ destroyStore: false }, () => {
+            torrent.destroy({ destroyStore: isCacheStore }, () => {
+                if (isCacheStore && torrentPath) {
+                    setTimeout(() => {
+                        try { fs.rmSync(torrentPath, { recursive: true, force: true }); } catch (_) {}
+                    }, 300);
+                }
                 console.log(`[Streaming] Recursos do torrent liberados: ${infoHash}`);
             });
         } catch (err) {
             console.warn(`[Streaming] Erro ao liberar torrent:`, err.message);
         }
+    } else if (isCacheStore && torrentPath) {
+        try { fs.rmSync(torrentPath, { recursive: true, force: true }); } catch (_) {}
     }
 
     if (meta && meta.quality === 'Streaming') {
@@ -650,6 +710,14 @@ function selectBestVideoFile(files) {
     return files[0];
 }
 
+function pickTorrentVideoFile(files, fileIdxParam = NaN) {
+    if (!Array.isArray(files) || files.length === 0) return null;
+    if (Number.isInteger(fileIdxParam) && fileIdxParam >= 0 && files[fileIdxParam]) {
+        return files[fileIdxParam];
+    }
+    return selectBestVideoFile(files);
+}
+
 /**
  * Prioriza o download sequencial das peças do arquivo de vídeo
  * para garantir que o usuário consiga assistir enquanto baixa (progressive streaming).
@@ -657,6 +725,13 @@ function selectBestVideoFile(files) {
 function prioritizeVideoForStreaming(torrent, file) {
     if (!torrent || !file) return;
     try {
+        if (Array.isArray(torrent.files)) {
+            for (const other of torrent.files) {
+                if (other !== file && typeof other.deselect === 'function') {
+                    try { other.deselect(); } catch (_) {}
+                }
+            }
+        }
         file.select();
         const startPiece = file._startPiece || 0;
         const endPiece = file._endPiece || (torrent.pieces ? torrent.pieces.length - 1 : 0);
@@ -677,6 +752,47 @@ function prioritizeVideoForStreaming(torrent, file) {
     } catch (e) {
         console.warn('[TorrentService] prioritizeVideoForStreaming warning:', e.message);
     }
+}
+
+function findCompletedDiskFile(infoHash, dnParam = '', magnetParam = '') {
+    const activeTorrent = getActiveTorrent(infoHash);
+    if (activeTorrent && !activeTorrent.done) {
+        return null;
+    }
+
+    const regMeta = downloadsRegistry.get(infoHash);
+    if (!regMeta || regMeta.status !== 'completed') {
+        return null;
+    }
+
+    let resolvedDn = dnParam || '';
+    if (!resolvedDn && magnetParam) {
+        const dnMatch = magnetParam.match(/[?&]dn=([^&]+)/i);
+        if (dnMatch) {
+            try { resolvedDn = decodeURIComponent(dnMatch[1]); } catch (_) { resolvedDn = dnMatch[1]; }
+        }
+    }
+    const safeDn = resolvedDn ? path.basename(resolvedDn.trim()) : '';
+    if (!safeDn || safeDn === '.' || safeDn === '..') return null;
+
+    const dnNoExt = safeDn.replace(/\.[^.]+$/, '');
+    const candidates = [
+        regMeta.savePath ? path.join(regMeta.savePath, safeDn) : null,
+        regMeta.savePath ? path.join(regMeta.savePath, dnNoExt, safeDn) : null,
+        path.join(PLATFORM_DOWNLOAD_PATH, safeDn),
+        path.join(PLATFORM_DOWNLOAD_PATH, dnNoExt, safeDn),
+        path.join(SAVE_PATH, safeDn),
+        path.join(SAVE_PATH, dnNoExt, safeDn)
+    ].filter(cand => cand && !isInsideStreamCache(cand) && isAllowedMediaPath(cand));
+
+    for (const cand of candidates) {
+        try {
+            if (fs.existsSync(cand) && fs.statSync(cand).isFile() && fs.statSync(cand).size > 1024 * 1024) {
+                return cand;
+            }
+        } catch (_) {}
+    }
+    return null;
 }
 
 function attachPermanentTorrentHandlers(torrent, infoHash) {
@@ -3141,46 +3257,31 @@ const server = http.createServer(async (req, res) => {
         if (pathname.startsWith('/api/stream/') && pathname.endsWith('/status') && req.method === 'GET') {
             const infoHash = pathname.replace('/api/stream/', '').replace('/status', '').trim().toLowerCase();
             const torrent = getActiveTorrent(infoHash);
-
-            // Verifica se o arquivo já existe em disco
+            const reqFileIdx = urlObj.searchParams.has('fileIdx') ? parseInt(urlObj.searchParams.get('fileIdx'), 10) : NaN;
             const magnetParam = urlObj.searchParams.get('magnet') || '';
-            let dnParam = urlObj.searchParams.get('dn') || '';
-            if (!dnParam && magnetParam) {
-                const dnMatch = magnetParam.match(/[?&]dn=([^&]+)/i);
-                if (dnMatch) {
-                    try { dnParam = decodeURIComponent(dnMatch[1]); } catch (_) { dnParam = dnMatch[1]; }
-                }
-            }
-            const safeDn = dnParam ? path.basename(dnParam.trim()) : '';
-            if (safeDn && safeDn !== '.' && safeDn !== '..') {
-                const dnNoExt = safeDn.replace(/\.[^.]+$/, '');
-                const candidates = [
-                    path.join(PLATFORM_DOWNLOAD_PATH, safeDn),
-                    path.join(PLATFORM_DOWNLOAD_PATH, dnNoExt, safeDn),
-                    path.join(SAVE_PATH, safeDn),
-                    path.join(SAVE_PATH, dnNoExt, safeDn)
-                ].filter(cand => isAllowedMediaPath(cand));
-                for (const cand of candidates) {
-                    try {
-                        if (fs.existsSync(cand) && fs.statSync(cand).isFile() && fs.statSync(cand).size > 1024 * 1024) {
-                            const size = fs.statSync(cand).size;
-                            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-                            res.end(JSON.stringify({
-                                ready: true,
-                                name: safeDn,
-                                fileName: path.basename(cand),
-                                fileLength: size,
-                                progress: '100.0',
-                                downloadSpeed: '100 MB/s',
-                                numPeers: 1,
-                                canPlay: true,
-                                downloaded: formatBytes(size),
-                                total: formatBytes(size)
-                            }));
-                            return;
-                        }
-                    } catch (_) {}
-                }
+            const dnParam = urlObj.searchParams.get('dn') || '';
+
+            const completedDiskCand = findCompletedDiskFile(infoHash, dnParam, magnetParam);
+            if (completedDiskCand) {
+                const size = fs.statSync(completedDiskCand).size;
+                const diskDuration = getMediaInfo(completedDiskCand).duration || streamMediaDurations.get(infoHash) || 0;
+                const diskMode = /\.(mkv|avi|wmv|flv|mov|ts|vob)$/i.test(completedDiskCand) && RESOLVED_FFMPEG ? 'remux' : 'direct';
+                res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({
+                    ready: true,
+                    name: path.basename(completedDiskCand),
+                    fileName: path.basename(completedDiskCand),
+                    fileLength: size,
+                    duration: diskDuration,
+                    streamMode: diskMode,
+                    progress: '100.0',
+                    downloadSpeed: '100 MB/s',
+                    numPeers: 1,
+                    canPlay: true,
+                    downloaded: formatBytes(size),
+                    total: formatBytes(size)
+                }));
+                return;
             }
 
             if (!torrent) {
@@ -3189,18 +3290,20 @@ const server = http.createServer(async (req, res) => {
                 return;
             }
 
-            const videoFile = selectBestVideoFile(torrent.files);
+            const videoFile = pickTorrentVideoFile(torrent.files, reqFileIdx);
             const downloadedBytes = torrent.downloaded || 0;
             // Libera canPlay com 1MB baixado, progresso > 0.05% ou se o arquivo já tem metadados prontos
             const canPlay = downloadedBytes > 1024 * 1024 || torrent.progress > 0.005 || Boolean(videoFile && torrent.ready);
 
             const streamMode = videoFile && /\.(mkv|avi|wmv|flv|mov|ts|vob)$/i.test(videoFile.name) && RESOLVED_FFMPEG ? 'remux' : 'direct';
+            const probedDuration = streamMediaDurations.get(infoHash) || 0;
             res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
             res.end(JSON.stringify({
                 ready: torrent.ready,
                 name: torrent.name,
                 fileName: videoFile?.name || '',
                 fileLength: videoFile?.length || 0,
+                duration: probedDuration,
                 streamMode,
                 progress: (torrent.progress * 100).toFixed(1),
                 downloadSpeed: formatBytes(torrent.downloadSpeed) + '/s',
@@ -3225,37 +3328,45 @@ const server = http.createServer(async (req, res) => {
         // Live Torrent Streaming endpoint (Range / 206 Partial Content com fallback de transcode)
         if (pathname.startsWith('/api/stream/') && (req.method === 'GET' || req.method === 'HEAD')) {
             const infoHash = pathname.replace('/api/stream/', '').trim().toLowerCase();
+            const isRawRequest = urlObj.searchParams.get('raw') === '1';
             let torrent = getActiveTorrent(infoHash);
 
-            // Registra cliente de streaming ativo e cancela timer de inatividade
-            if (streamIdleTimers.has(infoHash)) {
-                clearTimeout(streamIdleTimers.get(infoHash));
-                streamIdleTimers.delete(infoHash);
-            }
-            activeStreamClients.set(infoHash, (activeStreamClients.get(infoHash) || 0) + 1);
-
-            const handleStreamDisconnect = () => {
-                const count = (activeStreamClients.get(infoHash) || 1) - 1;
-                if (count <= 0) {
-                    activeStreamClients.delete(infoHash);
-                    const meta = downloadsRegistry.get(infoHash);
-                    if (!meta || meta.quality === 'Streaming') {
-                        if (!streamIdleTimers.has(infoHash)) {
-                            const timer = setTimeout(() => {
-                                streamIdleTimers.delete(infoHash);
-                                stopStreamingTorrent(infoHash);
-                            }, 35000);
-                            streamIdleTimers.set(infoHash, timer);
-                        }
-                    }
-                } else {
-                    activeStreamClients.set(infoHash, count);
+            if (!isRawRequest) {
+                // Registra cliente de streaming ativo e cancela timer de inatividade
+                if (streamIdleTimers.has(infoHash)) {
+                    clearTimeout(streamIdleTimers.get(infoHash));
+                    streamIdleTimers.delete(infoHash);
                 }
-            };
-            req.on('close', handleStreamDisconnect);
+                activeStreamClients.set(infoHash, (activeStreamClients.get(infoHash) || 0) + 1);
 
-            if (!torrent) {
-                const magnet = urlObj.searchParams.get('magnet');
+                const handleStreamDisconnect = () => {
+                    const count = (activeStreamClients.get(infoHash) || 1) - 1;
+                    if (count <= 0) {
+                        activeStreamClients.delete(infoHash);
+                        const meta = downloadsRegistry.get(infoHash);
+                        if (!meta || meta.quality === 'Streaming') {
+                            if (!streamIdleTimers.has(infoHash)) {
+                                const timer = setTimeout(() => {
+                                    streamIdleTimers.delete(infoHash);
+                                    stopStreamingTorrent(infoHash);
+                                }, 35000);
+                                streamIdleTimers.set(infoHash, timer);
+                            }
+                        }
+                    } else {
+                        activeStreamClients.set(infoHash, count);
+                    }
+                };
+                req.on('close', handleStreamDisconnect);
+            }
+
+            const magnetParam = urlObj.searchParams.get('magnet') || '';
+            const dnParam = urlObj.searchParams.get('dn') || '';
+            const completedLocalPath = !isRawRequest ? findCompletedDiskFile(infoHash, dnParam, magnetParam) : null;
+            const reqFileIdx = urlObj.searchParams.has('fileIdx') ? parseInt(urlObj.searchParams.get('fileIdx'), 10) : NaN;
+
+            if (!torrent && !completedLocalPath) {
+                const magnet = magnetParam;
                 const title = urlObj.searchParams.get('title') || 'Streaming Torrent';
                 if (!magnet) {
                     res.writeHead(404, { 'Content-Type': 'application/json' });
@@ -3264,37 +3375,24 @@ const server = http.createServer(async (req, res) => {
                 }
 
                 console.log(`[Streaming] Iniciando streaming do torrent "${title}" (Hash: ${infoHash})`);
+                const cacheDir = getStreamCacheDir(infoHash);
                 const metaItem = {
                     id: infoHash,
                     title: title,
                     quality: 'Streaming',
                     status: 'downloading',
+                    savePath: cacheDir,
                     createdAt: new Date().toISOString()
                 };
                 downloadsRegistry.set(infoHash, metaItem);
 
-                torrent = client.add(magnet, { path: PLATFORM_DOWNLOAD_PATH });
+                torrent = client.add(magnet, { path: cacheDir });
 
-                torrent.on('wire', () => {
-                    // Log silencioso ou debug
-                });
                 torrent.on('warning', (w) => {
                     console.warn(`[Streaming] WebTorrent warning (${infoHash}):`, w.message);
                 });
                 torrent.on('error', (err) => {
                     console.error(`[Streaming] WebTorrent error (${infoHash}):`, err.message);
-                });
-
-                torrent.on('done', () => {
-                    console.log(`[Streaming] Stream completely downloaded: "${torrent.name}"!`);
-                    if (metaItem.quality !== 'Streaming') {
-                        metaItem.status = 'completed';
-                        metaItem.progress = 100;
-                        metaItem.downloaded = formatBytes(torrent.length);
-                        metaItem.total = formatBytes(torrent.length);
-                        persistDownloads();
-                        scanLocalMovies(SAVE_PATH);
-                    }
                 });
             }
 
@@ -3305,8 +3403,9 @@ const server = http.createServer(async (req, res) => {
                     return;
                 }
 
-                // Prioriza as primeiras e últimas peças para o cabeçalho/índice do vídeo (moov atom / seek index)
-                prioritizeVideoForStreaming(torrent, file);
+                if (torrent && !isRawRequest) {
+                    prioritizeVideoForStreaming(torrent, file);
+                }
 
                 const total = file.length;
                 let contentType = 'video/mp4';
@@ -3317,33 +3416,44 @@ const server = http.createServer(async (req, res) => {
                 const startTimeParam = parseFloat(urlObj.searchParams.get('startTime') || urlObj.searchParams.get('t') || 0);
                 const isMkvOrIncompatible = /\.(mkv|avi|wmv|flv|mov|ts|vob)$/i.test(file.name);
 
-                // Tizen/Chromium HTML5 <video> exige container MP4 para exibir o quadro de video (MKV puro toca apenas o audio!)
-                if ((isTranscode || isMkvOrIncompatible) && RESOLVED_FFMPEG) {
-                    // Tenta achar arquivo local no disco (inclusive em subpasta com o nome do release)
-                    const baseNoExt = (file.name || '').replace(/\.[^.]+$/, '');
+                // Tizen/Chromium HTML5 <video> exige container MP4 fragmentado para streams MKV/AVI ou transcode
+                if (!isRawRequest && (isTranscode || isMkvOrIncompatible) && RESOLVED_FFMPEG) {
                     const dlMeta = downloadsRegistry.get(infoHash);
-                    const possibleDiskPaths = [
-                        file.path,
-                        dlMeta?.savePath ? path.join(dlMeta.savePath, file.name) : null,
-                        dlMeta?.savePath ? path.join(dlMeta.savePath, file.path) : null,
-                        path.join(PLATFORM_DOWNLOAD_PATH, file.path),
-                        path.join(PLATFORM_DOWNLOAD_PATH, file.name),
-                        path.join(PLATFORM_DOWNLOAD_PATH, baseNoExt, file.name),
-                        path.join(SAVE_PATH, file.path),
-                        path.join(SAVE_PATH, file.name),
-                        path.join(SAVE_PATH, baseNoExt, file.name)
-                    ].filter(Boolean);
+                    const fileIsCompleteOnDisk = Boolean(
+                        completedLocalPath ||
+                        (torrent && (torrent.done || (typeof file.progress === 'number' && file.progress >= 0.9999))) ||
+                        (dlMeta && dlMeta.status === 'completed')
+                    );
+
                     let diskFilePath = null;
-                    for (const dp of possibleDiskPaths) {
-                        try {
-                            if (isAllowedMediaPath(dp) && fs.existsSync(dp) && fs.statSync(dp).isFile() && fs.statSync(dp).size > 1024 * 1024) {
-                                diskFilePath = dp;
-                                break;
-                            }
-                        } catch (_) {}
+                    if (fileIsCompleteOnDisk) {
+                        const baseNoExt = (file.name || '').replace(/\.[^.]+$/, '');
+                        const possibleDiskPaths = [
+                            completedLocalPath,
+                            file.path,
+                            dlMeta?.savePath ? path.join(dlMeta.savePath, file.name) : null,
+                            dlMeta?.savePath ? path.join(dlMeta.savePath, file.path) : null,
+                            torrent?.path ? path.join(torrent.path, file.path) : null,
+                            path.join(PLATFORM_DOWNLOAD_PATH, file.path),
+                            path.join(PLATFORM_DOWNLOAD_PATH, file.name),
+                            path.join(PLATFORM_DOWNLOAD_PATH, baseNoExt, file.name),
+                            path.join(SAVE_PATH, file.path),
+                            path.join(SAVE_PATH, file.name),
+                            path.join(SAVE_PATH, baseNoExt, file.name)
+                        ].filter(dp => dp && !isInsideStreamCache(dp) && isAllowedMediaPath(dp));
+                        for (const dp of possibleDiskPaths) {
+                            try {
+                                if (fs.existsSync(dp) && fs.statSync(dp).isFile() && fs.statSync(dp).size >= Math.max(1024 * 1024, (file.length || 0) - 8192)) {
+                                    diskFilePath = dp;
+                                    break;
+                                }
+                            } catch (_) {}
+                        }
                     }
 
-                    const mediaDur = diskFilePath ? (getMediaInfo(diskFilePath).duration || 0) : 0;
+                    const mediaDur = diskFilePath
+                        ? (getMediaInfo(diskFilePath).duration || streamMediaDurations.get(infoHash) || 0)
+                        : (streamMediaDurations.get(infoHash) || 0);
 
                     if (req.method === 'HEAD') {
                         res.writeHead(200, {
@@ -3351,50 +3461,50 @@ const server = http.createServer(async (req, res) => {
                             'Accept-Ranges': 'none',
                             'X-Media-Duration': String(mediaDur),
                             'X-Stream-Mode': 'remux',
-                            'X-FFmpeg-Available': RESOLVED_FFMPEG ? '1' : '0'
+                            'X-FFmpeg-Available': RESOLVED_FFMPEG ? '1' : '0',
+                            'Access-Control-Expose-Headers': 'Content-Range, Accept-Ranges, Content-Length, X-Media-Duration, X-Stream-Mode, X-FFmpeg-Available'
                         });
                         res.end();
                         return;
                     }
 
-                    console.log(`[StreamingTranscode] Ativando remux/conversao em tempo real com FFmpeg para "${file.name}" (start: ${startTimeParam}s, dur: ${mediaDur}s)`);
+                    console.log(`[StreamingTranscode] Ativando remux/conversao em tempo real com FFmpeg para "${file.name}" (origem: ${diskFilePath ? 'disco' : 'torrent-http'}, start: ${startTimeParam}s, dur: ${mediaDur}s)`);
+
+                    const listenPort = server.address()?.port || PORT;
+                    const rawInputUrl = `http://127.0.0.1:${listenPort}/api/stream/${infoHash}?raw=1${Number.isInteger(reqFileIdx) ? `&fileIdx=${reqFileIdx}` : ''}`;
 
                     const args = [
                         '-hide_banner',
-                        '-loglevel', 'error',
+                        '-loglevel', 'info',
+                        '-nostats',
                         '-fflags', '+genpts+discardcorrupt',
                         '-analyzeduration', '2000000',
                         '-probesize', '2000000'
                     ];
 
-                    if (startTimeParam > 0 && diskFilePath) {
+                    if (startTimeParam > 0) {
                         args.push('-ss', String(startTimeParam));
                     }
 
-                    let ffmpegUsePipe = false;
-                    if (diskFilePath) {
-                        args.push('-i', diskFilePath);
-                    } else {
-                        ffmpegUsePipe = true;
-                        args.push('-i', 'pipe:0');
-                    }
+                    args.push('-i', diskFilePath || rawInputUrl);
 
-                    // Preserva 100% da qualidade original copiando o stream de video (-c:v copy) para MP4/MKV/MOV
                     const isVideoCompatible = /\.(mp4|mkv|mov|m4v)$/i.test(file.name);
                     const vArgs = isVideoCompatible
                         ? ['-c:v', 'copy']
                         : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-maxrate', '12M', '-bufsize', '24M'];
 
-                    // Audio: converte ou garante AAC 256k estereo compativel com qualquer TV
                     const isAudioAac = file.name.endsWith('.mp4');
                     const aArgs = isAudioAac
                         ? ['-c:a', 'copy']
                         : ['-c:a', 'aac', '-b:a', '256k', '-ac', '2'];
 
                     args.push(
+                        '-map', '0:v:0',
+                        '-map', '0:a:0?',
                         ...vArgs,
                         ...aArgs,
                         '-sn',
+                        '-dn',
                         '-avoid_negative_ts', 'make_zero',
                         '-f', 'mp4',
                         '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
@@ -3405,26 +3515,36 @@ const server = http.createServer(async (req, res) => {
                         'Content-Type': 'video/mp4',
                         'Accept-Ranges': 'none',
                         'Cache-Control': 'no-cache, no-store',
-                        'X-Media-Duration': String(mediaDur)
+                        'X-Media-Duration': String(mediaDur),
+                        'Access-Control-Expose-Headers': 'Content-Range, Accept-Ranges, Content-Length, X-Media-Duration, X-Stream-Mode, X-FFmpeg-Available'
                     });
 
-                    const ffmpegProc = spawn(RESOLVED_FFMPEG, args, { stdio: [ffmpegUsePipe ? 'pipe' : 'ignore', 'pipe', 'ignore'] });
-
-                    if (ffmpegUsePipe) {
-                        const inStream = file.createReadStream();
-                        inStream.pipe(ffmpegProc.stdin);
-                        inStream.on('error', (err) => {
-                            console.warn('[StreamingTranscode] InStream warning:', err.message);
-                        });
-                    }
+                    const ffmpegProc = spawn(RESOLVED_FFMPEG, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+                    let stderrBuf = '';
+                    ffmpegProc.stderr.on('data', (chunk) => {
+                        stderrBuf += chunk.toString('utf8');
+                        if (!streamMediaDurations.has(infoHash)) {
+                            const durMatch = stderrBuf.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
+                            if (durMatch) {
+                                const parsedSec = Math.round((parseInt(durMatch[1], 10) * 3600 + parseInt(durMatch[2], 10) * 60 + parseFloat(durMatch[3])) * 100) / 100;
+                                if (parsedSec > 0) {
+                                    streamMediaDurations.set(infoHash, parsedSec);
+                                    console.log(`[StreamingTranscode] Duracao detectada (${infoHash}): ${parsedSec}s`);
+                                }
+                            }
+                        }
+                        if (stderrBuf.length > 16384) {
+                            stderrBuf = stderrBuf.slice(-4096);
+                        }
+                    });
 
                     ffmpegProc.stdout.pipe(res);
 
-                    req.on('close', () => {
-                        try {
-                            ffmpegProc.kill('SIGKILL');
-                        } catch (_) {}
-                    });
+                    const killFfmpeg = () => {
+                        try { ffmpegProc.kill('SIGKILL'); } catch (_) {}
+                    };
+                    req.once('close', killFfmpeg);
+                    res.once('close', killFfmpeg);
 
                     ffmpegProc.on('error', (err) => {
                         console.error('[StreamingTranscode] FFmpeg proc error:', err.message);
@@ -3458,7 +3578,7 @@ const server = http.createServer(async (req, res) => {
                     });
                     const stream = file.createReadStream();
                     stream.pipe(res);
-                    req.on('close', () => {
+                    req.once('close', () => {
                         if (stream && typeof stream.destroy === 'function') stream.destroy();
                     });
                     stream.on('error', (err) => {
@@ -3481,12 +3601,10 @@ const server = http.createServer(async (req, res) => {
                 let end;
 
                 if (matches[1] === '') {
-                    // Suffix range: bytes=-500 (últimos 500 bytes)
                     const suffix = parseInt(matches[2], 10);
                     start = Math.max(0, total - suffix);
                     end = total - 1;
                 } else if (matches[2] === '') {
-                    // Range aberto: bytes=500- (do byte 500 até o final)
                     start = parseInt(matches[1], 10);
                     end = total - 1;
                 } else {
@@ -3494,7 +3612,6 @@ const server = http.createServer(async (req, res) => {
                     end = parseInt(matches[2], 10);
                 }
 
-                // Validação de limites
                 if (isNaN(start) || isNaN(end) || start > end || start >= total) {
                     res.writeHead(416, { 'Content-Range': `bytes */${total}` });
                     res.end();
@@ -3503,6 +3620,17 @@ const server = http.createServer(async (req, res) => {
 
                 end = Math.min(end, total - 1);
                 const chunkSize = (end - start) + 1;
+
+                // Se houve seek no fluxo bruto, prioriza a janela de peças solicitada
+                if (torrent && start > 0 && typeof torrent.critical === 'function' && total > 0) {
+                    try {
+                        const startPiece = file._startPiece || 0;
+                        const endPiece = file._endPiece || (torrent.pieces ? torrent.pieces.length - 1 : 0);
+                        const span = Math.max(1, endPiece - startPiece + 1);
+                        const targetPiece = startPiece + Math.floor((start / total) * span);
+                        torrent.critical(targetPiece, Math.min(endPiece, targetPiece + 8));
+                    } catch (_) {}
+                }
 
                 res.writeHead(206, {
                     'Content-Range': `bytes ${start}-${end}/${total}`,
@@ -3514,7 +3642,7 @@ const server = http.createServer(async (req, res) => {
                 const stream = file.createReadStream({ start, end });
                 stream.pipe(res);
 
-                req.on('close', () => {
+                req.once('close', () => {
                     if (stream && typeof stream.destroy === 'function') {
                         stream.destroy();
                     }
@@ -3528,58 +3656,21 @@ const server = http.createServer(async (req, res) => {
                 });
             };
 
-            // 1. Verifica se já temos o arquivo em disco para tocar imediatamente sem esperar peers
-            const magnetParam = urlObj.searchParams.get('magnet') || '';
-            let dnParam = urlObj.searchParams.get('dn') || '';
-            if (!dnParam && magnetParam) {
-                const dnMatch = magnetParam.match(/[?&]dn=([^&]+)/i);
-                if (dnMatch) {
-                    try { dnParam = decodeURIComponent(dnMatch[1]); } catch (_) { dnParam = dnMatch[1]; }
-                }
-            }
-
-            let foundLocalFile = null;
-            const safeDn = dnParam ? path.basename(dnParam.trim()) : '';
-            if (safeDn && safeDn !== '.' && safeDn !== '..') {
-                const dnNoExt = safeDn.replace(/\.[^.]+$/, '');
-                const candidates = [
-                    path.join(PLATFORM_DOWNLOAD_PATH, safeDn),
-                    path.join(PLATFORM_DOWNLOAD_PATH, dnNoExt, safeDn),
-                    path.join(SAVE_PATH, safeDn),
-                    path.join(SAVE_PATH, dnNoExt, safeDn)
-                ].filter(cand => isAllowedMediaPath(cand));
-                for (const cand of candidates) {
-                    try {
-                        if (fs.existsSync(cand) && fs.statSync(cand).isFile() && fs.statSync(cand).size > 1024 * 1024) {
-                            foundLocalFile = {
-                                path: cand,
-                                name: path.basename(cand),
-                                length: fs.statSync(cand).size,
-                                createReadStream: (opts) => fs.createReadStream(cand, opts)
-                            };
-                            break;
-                        }
-                    } catch (_) {}
-                }
-            }
-
-            if (foundLocalFile) {
-                console.log(`[Streaming] Arquivo local detectado em disco para ${infoHash}: "${foundLocalFile.name}" (${(foundLocalFile.length / 1024 / 1024).toFixed(1)} MB)`);
-                streamFile(foundLocalFile);
+            if (completedLocalPath) {
+                const localSize = fs.statSync(completedLocalPath).size;
+                console.log(`[Streaming] Arquivo completo detectado em disco para ${infoHash}: "${path.basename(completedLocalPath)}" (${(localSize / 1024 / 1024).toFixed(1)} MB)`);
+                streamFile({
+                    path: completedLocalPath,
+                    name: path.basename(completedLocalPath),
+                    length: localSize,
+                    progress: 1,
+                    createReadStream: (opts) => fs.createReadStream(completedLocalPath, opts)
+                });
                 return;
             }
 
-            const reqFileIdx = urlObj.searchParams.has('fileIdx') ? parseInt(urlObj.searchParams.get('fileIdx'), 10) : NaN;
-            const pickVideoFile = (files) => {
-                if (!Array.isArray(files) || files.length === 0) return null;
-                if (Number.isInteger(reqFileIdx) && reqFileIdx >= 0 && files[reqFileIdx]) {
-                    return files[reqFileIdx];
-                }
-                return selectBestVideoFile(files);
-            };
-
             if (torrent.ready && torrent.files && torrent.files.length > 0) {
-                const videoFile = pickVideoFile(torrent.files);
+                const videoFile = pickTorrentVideoFile(torrent.files, reqFileIdx);
                 streamFile(videoFile);
             } else if (req.method === 'HEAD') {
                 // Em requisições HEAD, não bloqueia indefinidamente o player se os metadados DHT ainda estiverem carregando
@@ -3606,7 +3697,7 @@ const server = http.createServer(async (req, res) => {
                     settled = true;
                     clearTimeout(headTimer);
                     if (res.destroyed || res.writableEnded) return;
-                    const videoFile = pickVideoFile(torrent.files);
+                    const videoFile = pickTorrentVideoFile(torrent.files, reqFileIdx);
                     streamFile(videoFile);
                 };
                 const headTimer = setTimeout(finishPendingHead, 1800);
@@ -3619,7 +3710,7 @@ const server = http.createServer(async (req, res) => {
             } else {
                 const onReadyGet = () => {
                     if (res.destroyed || res.writableEnded) return;
-                    const videoFile = pickVideoFile(torrent.files);
+                    const videoFile = pickTorrentVideoFile(torrent.files, reqFileIdx);
                     streamFile(videoFile);
                 };
                 torrent.once('ready', onReadyGet);
@@ -3711,7 +3802,18 @@ const server = http.createServer(async (req, res) => {
                     console.log(`[TorrentService] Starting organized download: "${title || filename}" into ${org.targetPath} (Destino: ${isDriveTarget ? 'Google Drive' : 'Pasta Local'}, ${org.category}: ${org.groupName || 'filme'})`);
 
                     const existingMeta = downloadsRegistry.get(infoHash);
-                    const existingTorrent = getActiveTorrent(infoHash);
+                    let existingTorrent = getActiveTorrent(infoHash);
+                    if (existingTorrent && isInsideStreamCache(existingTorrent.path || existingMeta?.savePath)) {
+                        const staleCachePath = existingTorrent.path || existingMeta?.savePath;
+                        try {
+                            existingTorrent.destroy({ destroyStore: true }, () => {
+                                setTimeout(() => {
+                                    try { if (staleCachePath) fs.rmSync(staleCachePath, { recursive: true, force: true }); } catch (_) {}
+                                }, 300);
+                            });
+                        } catch (_) {}
+                        existingTorrent = null;
+                    }
 
                     const metaItem = {
                         id: infoHash,

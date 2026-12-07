@@ -973,9 +973,12 @@ export async function deleteDownload(infoHash, deleteFiles = false) {
 }
 
 // 10. Status em tempo real do streaming (peers, velocidade, buffer)
-export async function getStreamStatus(infoHash) {
+export async function getStreamStatus(infoHash, fileIdx = null) {
   try {
-    return await request(`/api/stream/${encodeURIComponent(infoHash)}/status`);
+    const query = fileIdx !== null && fileIdx !== undefined && fileIdx !== ''
+      ? `?fileIdx=${encodeURIComponent(fileIdx)}`
+      : '';
+    return await request(`/api/stream/${encodeURIComponent(infoHash)}/status${query}`);
   } catch (_) {
     return null;
   }

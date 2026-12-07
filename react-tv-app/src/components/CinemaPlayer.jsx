@@ -94,7 +94,9 @@ export function CinemaPlayer({
     const effectiveId = id || movieId || imdbId || filePath || videoPath || infoHash || title;
     if (!effectiveId) return;
 
-    const completed = (pos / dur) >= 0.92;
+    // Enquanto o remux ao vivo ainda não informou a duração total real, evita marcar um filme inteiro como "concluído" aos ~9s
+    const canMarkCompleted = !(streamModeRef.current === 'remux' && !isLocal && (serverDurationRef.current || 0) <= 0 && dur < 120);
+    const completed = canMarkCompleted && (pos / dur) >= 0.92;
     if (completed) {
       clearWatchProgress(effectiveId);
     } else {
@@ -123,6 +125,14 @@ export function CinemaPlayer({
 
   // Monta a URL completa apontando para o torrent-service
   const safeStreamUrl = typeof streamUrl === 'string' ? streamUrl.trim() : '';
+  const streamFileIdx = (() => {
+    try {
+      const m = safeStreamUrl.match(/[?&]fileIdx=(\d+)/i);
+      return m ? parseInt(m[1], 10) : null;
+    } catch (_) {
+      return null;
+    }
+  })();
   const fullStreamUrl = safeStreamUrl.startsWith('http')
     ? safeStreamUrl
     : (safeStreamUrl ? `${getServerUrl()}${safeStreamUrl.startsWith('/') ? safeStreamUrl : `/${safeStreamUrl}`}` : '');
@@ -771,9 +781,14 @@ export function CinemaPlayer({
     setHasError(false);
     setStalledTooLong(false);
     setIsBuffering(true);
+    setBufferedPercent(0);
     hasResumedRef.current = false;
     lastSavedPosRef.current = 0;
     streamOffsetRef.current = 0;
+    const resetDur = Number(initialDuration) || 0;
+    serverDurationRef.current = resetDur;
+    durationRef.current = resetDur;
+    setDuration(resetDur);
     scrubTargetRef.current = null;
     setScrubTime(null);
 
@@ -965,6 +980,12 @@ export function CinemaPlayer({
       }
     };
 
+    const handleEnded = () => {
+      clearBufferOverlay();
+      setIsPlaying(false);
+      setControlsVisible(true);
+    };
+
     video.addEventListener('loadedmetadata', handleLoadedMetadata);
     video.addEventListener('loadeddata', handleCanPlay);
     video.addEventListener('timeupdate', handleTimeUpdate);
@@ -972,6 +993,7 @@ export function CinemaPlayer({
     video.addEventListener('canplay', handleCanPlay);
     video.addEventListener('canplaythrough', handleCanPlay);
     video.addEventListener('playing', handlePlaying);
+    video.addEventListener('ended', handleEnded);
     video.addEventListener('error', handleError);
 
     return () => {
@@ -995,6 +1017,7 @@ export function CinemaPlayer({
       video.removeEventListener('canplay', handleCanPlay);
       video.removeEventListener('canplaythrough', handleCanPlay);
       video.removeEventListener('playing', handlePlaying);
+      video.removeEventListener('ended', handleEnded);
       video.removeEventListener('error', handleError);
 
       // Limpeza profunda de decodificadores e salvamento final ao fechar o player
@@ -1023,11 +1046,17 @@ export function CinemaPlayer({
 
     const startedAt = Date.now();
     const interval = setInterval(async () => {
-      const stats = await getStreamStatus(infoHash);
+      const stats = await getStreamStatus(infoHash, streamFileIdx);
       if (stats) {
         setStreamStats(stats);
         if (stats.streamMode === 'remux') {
           streamModeRef.current = 'remux';
+        }
+        const nextServerDur = Number(stats.duration) || 0;
+        if (nextServerDur > (serverDurationRef.current || 0)) {
+          serverDurationRef.current = nextServerDur;
+          durationRef.current = Math.max(durationRef.current || 0, nextServerDur);
+          setDuration(durationRef.current);
         }
         if ((stats.canPlay || stats.ready) && isBufferingRef.current && videoRef.current?.currentTime > 0) {
           setIsBuffering(false);
@@ -1045,7 +1074,7 @@ export function CinemaPlayer({
     }, 1000);
 
     return () => clearInterval(interval);
-  }, [isLocal, infoHash]);
+  }, [isLocal, infoHash, streamFileIdx]);
 
   const displayTime = scrubTime !== null ? scrubTime : currentTime;
   const progressPercent = duration > 0 ? Math.min(100, Math.max(0, (displayTime / duration) * 100)) : 0;
