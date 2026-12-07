@@ -270,8 +270,9 @@ export const API_BASE = `${getServerUrl()}/api`;
 async function request(endpoint, options = {}) {
   const url = `${getServerUrl()}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
   const token = getApiToken();
+  const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 12000;
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timeoutId = controller ? setTimeout(() => controller.abort(), 12000) : null;
+  const timeoutId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
     const res = await fetch(url, {
       ...options,
@@ -414,7 +415,7 @@ export async function getEpisodeStreams({ imdbId, season = 1, episode = 1, title
     const data = await request(`/api/torrents?imdbId=${encodeURIComponent(imdbId)}&type=series&season=${season}&episode=${episode}&title=${encodeURIComponent(title)}`);
     return (data.torrents || []).map(t => ({
       ...t,
-      streamUrl: `/api/stream/${t.infoHash}?magnet=${encodeURIComponent(t.magnetUri || '')}`,
+      streamUrl: `/api/stream/${t.infoHash}?magnet=${encodeURIComponent(t.magnetUri || '')}${typeof t.fileIdx === 'number' ? `&fileIdx=${t.fileIdx}` : ''}`,
       magnet: t.magnetUri
     }));
   } catch (err) {
@@ -716,7 +717,7 @@ export async function getMovieDetails(movie) {
     const data = await request(`/api/torrents?imdbId=${encodeURIComponent(imdbId)}&title=${encodeURIComponent(title)}`);
     const streams = (data.torrents || []).map(t => ({
       ...t,
-      streamUrl: `/api/stream/${t.infoHash}?magnet=${encodeURIComponent(t.magnetUri || '')}&title=${encodeURIComponent(title)}`,
+      streamUrl: `/api/stream/${t.infoHash}?magnet=${encodeURIComponent(t.magnetUri || '')}&title=${encodeURIComponent(title)}${typeof t.fileIdx === 'number' ? `&fileIdx=${t.fileIdx}` : ''}`,
       magnet: t.magnetUri
     }));
 
@@ -875,7 +876,85 @@ export async function downloadAllSeries(params) {
     return await request('/api/series/download-all', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params)
+      body: JSON.stringify(params),
+      timeoutMs: 45000
+    });
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+}
+
+// 8.4 Franquias Completas (Catálogo, Detecção por Filme e Download em Lote)
+export async function getFranchises({ q = '', category = '' } = {}) {
+  try {
+    const params = new URLSearchParams();
+    if (q && q.trim()) params.set('q', q.trim());
+    if (category && category !== 'all') params.set('category', category);
+    const qs = params.toString();
+    const data = await request(`/api/franchises${qs ? `?${qs}` : ''}`);
+    return (data.franchises || []).map(f => ({
+      ...f,
+      id: f.id,
+      title: f.name,
+      name: f.name,
+      isFranchise: true,
+      type: 'franchise',
+      movies: (f.movies || []).map(m => normalizeMovie({ ...m, isSeries: false, type: 'movie' }))
+    }));
+  } catch (_) {
+    return [];
+  }
+}
+
+export async function getFranchiseById(id) {
+  if (!id) return null;
+  try {
+    const data = await request(`/api/franchises/${encodeURIComponent(id)}`);
+    if (!data?.franchise) return null;
+    const f = data.franchise;
+    return {
+      ...f,
+      title: f.name,
+      isFranchise: true,
+      type: 'franchise',
+      movies: (f.movies || []).map(m => normalizeMovie({ ...m, isSeries: false, type: 'movie' }))
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+export async function getFranchiseForMovie({ imdbId = '', title = '', originalTitle = '' } = {}) {
+  if (!imdbId && !title && !originalTitle) return { franchise: null, relatedFranchises: [] };
+  try {
+    const params = new URLSearchParams();
+    if (imdbId) params.set('imdbId', imdbId);
+    if (title) params.set('title', title);
+    if (originalTitle) params.set('originalTitle', originalTitle);
+    const data = await request(`/api/franchises/for-movie?${params.toString()}`);
+    const normalizeFranchise = (f) => f ? ({
+      ...f,
+      title: f.name,
+      isFranchise: true,
+      type: 'franchise',
+      movies: (f.movies || []).map(m => normalizeMovie({ ...m, isSeries: false, type: 'movie' }))
+    }) : null;
+    return {
+      franchise: normalizeFranchise(data?.franchise),
+      relatedFranchises: (data?.relatedFranchises || []).map(normalizeFranchise).filter(Boolean)
+    };
+  } catch (_) {
+    return { franchise: null, relatedFranchises: [] };
+  }
+}
+
+export async function downloadFranchise(params) {
+  try {
+    return await request('/api/franchises/download', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+      timeoutMs: 60000
     });
   } catch (err) {
     return { success: false, error: err.message };

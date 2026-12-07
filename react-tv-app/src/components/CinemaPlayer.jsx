@@ -63,6 +63,7 @@ export function CinemaPlayer({
   const [hasError, setHasError] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [errorActionIndex, setErrorActionIndex] = useState(0);
+  const [stalledTooLong, setStalledTooLong] = useState(false);
   const [effectiveQuality, setEffectiveQuality] = useState(quality);
   const [subtitlesEnabled, setSubtitlesEnabled] = useState(true);
 
@@ -768,6 +769,7 @@ export function CinemaPlayer({
     if (!video) return;
 
     setHasError(false);
+    setStalledTooLong(false);
     setIsBuffering(true);
     hasResumedRef.current = false;
     lastSavedPosRef.current = 0;
@@ -784,6 +786,8 @@ export function CinemaPlayer({
 
     let cancelled = false;
     streamModeRef.current = 'direct';
+    const headCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const headTimeoutId = headCtrl ? setTimeout(() => headCtrl.abort(), 2500) : null;
 
     const startPlayback = () => {
       if (cancelled) return;
@@ -804,10 +808,11 @@ export function CinemaPlayer({
     };
 
     if (isExternalCloudStream) {
+      if (headTimeoutId) clearTimeout(headTimeoutId);
       startPlayback();
     } else {
-      // Consulta metadados e modo de stream (direct vs remux) antes de iniciar quando aplicável
-      fetch(fullStreamUrl, { method: 'HEAD' }).then(r => {
+      // Consulta metadados e modo de stream (direct vs remux) com timeout curto para nunca travar o player
+      fetch(fullStreamUrl, { method: 'HEAD', signal: headCtrl?.signal }).then(r => {
         if (cancelled) return;
         const hdrDur = parseFloat(r.headers.get('X-Media-Duration') || '0');
         if (hdrDur > 0) {
@@ -823,6 +828,7 @@ export function CinemaPlayer({
           streamModeRef.current = 'direct';
         }
       }).catch(() => {}).finally(() => {
+        if (headTimeoutId) clearTimeout(headTimeoutId);
         startPlayback();
       });
     }
@@ -970,6 +976,10 @@ export function CinemaPlayer({
 
     return () => {
       cancelled = true;
+      if (headTimeoutId) clearTimeout(headTimeoutId);
+      if (headCtrl) {
+        try { headCtrl.abort(); } catch (_) {}
+      }
       if (bufferTimeoutRef.current) {
         clearTimeout(bufferTimeoutRef.current);
         bufferTimeoutRef.current = null;
@@ -1007,17 +1017,30 @@ export function CinemaPlayer({
     };
   }, [fullStreamUrl]);
 
-  // Polling de telemetria do torrent
+  // Polling de telemetria do torrent + detecção de fonte travada sem peers
   useEffect(() => {
     if (isLocal || !infoHash) return;
 
+    const startedAt = Date.now();
     const interval = setInterval(async () => {
       const stats = await getStreamStatus(infoHash);
       if (stats) {
         setStreamStats(stats);
+        if (stats.streamMode === 'remux') {
+          streamModeRef.current = 'remux';
+        }
         if ((stats.canPlay || stats.ready) && isBufferingRef.current && videoRef.current?.currentTime > 0) {
           setIsBuffering(false);
+          setStalledTooLong(false);
         }
+        const hasProgress = (parseFloat(stats.progress) || 0) > 0 || (stats.numPeers || 0) > 0;
+        if (!hasProgress && isBufferingRef.current && (Date.now() - startedAt) > 25000) {
+          setStalledTooLong(true);
+        } else if (hasProgress) {
+          setStalledTooLong(false);
+        }
+      } else if (isBufferingRef.current && (Date.now() - startedAt) > 25000) {
+        setStalledTooLong(true);
       }
     }, 1000);
 
@@ -1100,13 +1123,21 @@ export function CinemaPlayer({
         <div className="tv-buffer-overlay">
           <div className="tv-spinner" />
           <h3 style={{ fontSize: '22px', fontWeight: 800, marginTop: '8px' }}>
-            {isLocal ? 'Carregando arquivo local...' : 'Preparando reprodução...'}
+            {isLocal
+              ? 'Carregando arquivo local...'
+              : streamStats && !streamStats.ready
+              ? `Conectando às fontes (${streamStats.numPeers || 0} peers)...`
+              : 'Preparando reprodução...'}
           </h3>
           {streamStats && (
             <div className="tv-buffer-stats-box">
               <div className="tv-buffer-stats-item">
+                <span className="material-icons" style={{ fontSize: '18px', color: '#60a5fa' }}>people</span>
+                <span>{streamStats.numPeers || 0} fonte(s)</span>
+              </div>
+              <div className="tv-buffer-stats-item">
                 <span className="material-icons" style={{ fontSize: '18px', color: 'var(--primary)' }}>speed</span>
-                <span>{streamStats.downloadSpeed || '0 KB/s'}</span>
+                <span>{streamStats.downloadSpeed || '0 B/s'}</span>
               </div>
               <div className="tv-buffer-stats-item">
                 <span className="material-icons" style={{ fontSize: '18px', color: '#22c55e' }}>data_usage</span>
@@ -1114,9 +1145,25 @@ export function CinemaPlayer({
               </div>
             </div>
           )}
-          <p style={{ fontSize: '13px', color: 'var(--text-subtle)', marginTop: '6px' }}>
-            Dica: Use as setas Esquerda/Direita para avançar ou voltar para qualquer parte do filme.
-          </p>
+          {stalledTooLong ? (
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px', marginTop: '12px' }}>
+              <p style={{ fontSize: '14px', color: '#fbbf24', margin: 0, textAlign: 'center', maxWidth: '520px' }}>
+                Esta opção está demorando para encontrar fontes ativas. Você pode escolher outra opção da lista ou continuar aguardando.
+              </p>
+              <button
+                type="button"
+                className="tv-btn tv-btn-primary"
+                onClick={onClose}
+              >
+                <span className="material-icons">list</span>
+                <span>Escolher Outra Opção</span>
+              </button>
+            </div>
+          ) : (
+            <p style={{ fontSize: '13px', color: 'var(--text-subtle)', marginTop: '6px' }}>
+              Dica: Use as setas Esquerda/Direita para avançar ou voltar para qualquer parte do filme.
+            </p>
+          )}
         </div>
       )}
 

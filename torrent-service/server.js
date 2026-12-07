@@ -15,6 +15,17 @@ import { getLocalLibrary, streamLocalVideo, deleteLocalFile, renameLocalFile, in
 import { getOrganizedDownloadPath, groupMediaLibrary } from './organizer.js';
 import { fetchPtBrMetadata, searchPtBrMovie } from './tmdbHelper.js';
 import { analyzeLibrary, executeOrganization } from './libraryOrganizer.js';
+import {
+    getAllFranchises,
+    getFranchiseById,
+    searchFranchises,
+    findFranchiseForMovie,
+    selectBestFranchiseMovieStream,
+    isTorrentPortuguese,
+    isTorrentCam,
+    detectTorrentQuality,
+    normalizeText
+} from './franchises.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -403,6 +414,9 @@ function persistDownloads() {
                 year: d.year || '',
                 category: d.category || 'movie',
                 groupName: d.groupName || null,
+                franchiseName: d.franchiseName || null,
+                targetFileIdx: typeof d.targetFileIdx === 'number' ? d.targetFileIdx : null,
+                targetFilename: d.targetFilename || null,
                 isSeries: Boolean(d.isSeries),
                 seriesName: d.seriesName || null,
                 season: d.season || null,
@@ -671,7 +685,39 @@ function attachPermanentTorrentHandlers(torrent, infoHash) {
 
     const onReady = () => {
         console.log(`[TorrentService] Torrent ready: "${torrent.name}" (${formatBytes(torrent.length)})`);
-        const video = selectBestVideoFile(torrent.files);
+        const metaItem = downloadsRegistry.get(infoHash);
+        const files = torrent.files || [];
+
+        // Se o torrent for um pacote multi-filme (fallback raro), seleciona apenas o filme desejado
+        if (metaItem && (typeof metaItem.targetFileIdx === 'number' || metaItem.targetFilename) && files.length > 1) {
+            let targetFile = null;
+            if (typeof metaItem.targetFileIdx === 'number' && files[metaItem.targetFileIdx]) {
+                targetFile = files[metaItem.targetFileIdx];
+            }
+            if (!targetFile && metaItem.targetFilename) {
+                const targetBase = path.basename(metaItem.targetFilename).toLowerCase();
+                targetFile = files.find(f => f.name.toLowerCase() === targetBase || f.path.toLowerCase().endsWith(targetBase));
+            }
+            if (targetFile) {
+                try {
+                    if (typeof torrent.deselect === 'function' && torrent.pieces?.length > 0) {
+                        torrent.deselect(0, torrent.pieces.length - 1, false);
+                    }
+                    files.forEach(f => {
+                        if (f !== targetFile && typeof f.deselect === 'function') {
+                            f.deselect();
+                        }
+                    });
+                    prioritizeVideoForStreaming(torrent, targetFile);
+                    console.log(`[TorrentService] Seleção cirúrgica em pacote multi-filme: "${targetFile.name}"`);
+                    return;
+                } catch (e) {
+                    console.warn('[TorrentService] Falha na seleção individual de arquivo:', e.message);
+                }
+            }
+        }
+
+        const video = selectBestVideoFile(files);
         if (video) {
             prioritizeVideoForStreaming(torrent, video);
         }
@@ -1805,6 +1851,470 @@ const server = http.createServer(async (req, res) => {
             return;
         }
 
+        // =====================================================================
+        // FRANQUIAS COMPLETAS (Catálogo, Detecção por Filme e Download em Lote)
+        // =====================================================================
+
+        const getUnifiedLocalMoviesForFranchiseStatus = async () => {
+            let localList = [];
+            try {
+                localList = await getLocalLibrary(SAVE_PATH, false, getActiveDownloadingPaths());
+            } catch (_) {}
+            let driveList = [];
+            try {
+                if (PLATFORM_DOWNLOAD_PATH && fs.existsSync(PLATFORM_DOWNLOAD_PATH)) {
+                    const normSave = path.resolve(SAVE_PATH).toLowerCase();
+                    const normPlatform = path.resolve(PLATFORM_DOWNLOAD_PATH).toLowerCase();
+                    if (normPlatform !== normSave && !normPlatform.startsWith(normSave + path.sep)) {
+                        driveList = (await getLocalLibrary(PLATFORM_DOWNLOAD_PATH, false, getActiveDownloadingPaths()))
+                            .map(m => ({ ...m, isDrive: true, isCloud: true }));
+                    }
+                }
+            } catch (_) {}
+            return [...localList, ...driveList].filter(m => m && (m.filePath || m.videoPath) && fs.existsSync(m.filePath || m.videoPath));
+        };
+
+        const enrichFranchiseWithStatus = (franchise, unifiedLocals = []) => {
+            if (!franchise) return null;
+
+            const localByImdb = new Map();
+            const localByTitle = new Map();
+            for (const lm of unifiedLocals) {
+                const lid = String(lm.imdbId || lm.imdb_id || '').toLowerCase().trim();
+                if (lid && lid.startsWith('tt') && !localByImdb.has(lid)) {
+                    localByImdb.set(lid, lm);
+                }
+                for (const cand of [lm.title, lm.cleanName, lm.originalTitle, lm.original_title]) {
+                    const norm = normalizeText(cand);
+                    if (norm && norm.length >= 2) {
+                        if (!localByTitle.has(norm)) localByTitle.set(norm, []);
+                        localByTitle.get(norm).push(lm);
+                    }
+                }
+            }
+
+            const downloadsByImdb = new Map();
+            const downloadsByTitle = new Map();
+            for (const d of downloadsRegistry.values()) {
+                if (!d || d.quality === 'Streaming') continue;
+                const did = String(d.imdbId || '').toLowerCase().trim();
+                if (did && did.startsWith('tt') && !downloadsByImdb.has(did)) {
+                    downloadsByImdb.set(did, d);
+                }
+                const normTitle = normalizeText(d.title);
+                if (normTitle && !downloadsByTitle.has(normTitle)) {
+                    downloadsByTitle.set(normTitle, d);
+                }
+            }
+
+            let localCount = 0;
+            let downloadingCount = 0;
+
+            const enrichedMovies = (franchise.movies || []).map((m, idx) => {
+                const imdbKey = String(m.imdbId || m.id || '').toLowerCase().trim();
+                let matchedLocal = imdbKey ? localByImdb.get(imdbKey) : null;
+                if (!matchedLocal) {
+                    for (const cand of [m.title, m.originalTitle]) {
+                        const norm = normalizeText(cand);
+                        const list = norm ? localByTitle.get(norm) : null;
+                        if (list && list.length > 0) {
+                            matchedLocal = list.find(lm => {
+                                if (m.year && lm.year) {
+                                    return Math.abs(parseInt(m.year, 10) - parseInt(lm.year, 10)) <= 1;
+                                }
+                                return true;
+                            }) || null;
+                            if (matchedLocal) break;
+                        }
+                    }
+                }
+
+                let matchedDl = imdbKey ? downloadsByImdb.get(imdbKey) : null;
+                if (!matchedDl) {
+                    for (const cand of [m.title, m.originalTitle]) {
+                        const norm = normalizeText(cand);
+                        if (norm && downloadsByTitle.has(norm)) {
+                            matchedDl = downloadsByTitle.get(norm);
+                            break;
+                        }
+                    }
+                }
+
+                let dlProgress = null;
+                let dlStatus = null;
+                let dlId = null;
+                if (matchedDl) {
+                    const activeTorrent = getActiveTorrent(matchedDl.id);
+                    const isDone = Boolean(activeTorrent?.done || matchedDl.status === 'completed' || (matchedDl.progress && matchedDl.progress >= 100));
+                    dlStatus = isDone ? 'completed' : (matchedDl.status === 'error' ? 'error' : (matchedDl.isPaused || matchedDl.status === 'paused' ? 'paused' : 'downloading'));
+                    dlProgress = isDone ? 100 : (activeTorrent ? parseFloat((activeTorrent.progress * 100).toFixed(1)) : (matchedDl.progress || 0));
+                    dlId = matchedDl.id;
+                }
+
+                const isLocal = Boolean(matchedLocal || dlStatus === 'completed');
+                const isDrive = Boolean(matchedLocal?.isDrive || matchedLocal?.isCloud || (matchedDl?.destination === 'drive'));
+                const isDownloading = Boolean(!isLocal && matchedDl && (dlStatus === 'downloading' || dlStatus === 'paused'));
+
+                if (isLocal) localCount++;
+                else if (isDownloading) downloadingCount++;
+
+                return {
+                    ...m,
+                    order: idx + 1,
+                    isLocal,
+                    isDrive,
+                    filePath: matchedLocal?.filePath || matchedLocal?.videoPath || '',
+                    videoPath: matchedLocal?.videoPath || matchedLocal?.filePath || '',
+                    streamUrl: matchedLocal?.streamUrl || '',
+                    quality: matchedLocal?.quality || matchedDl?.quality || '',
+                    isDownloading,
+                    downloadStatus: dlStatus,
+                    downloadProgress: dlProgress,
+                    downloadId: dlId
+                };
+            });
+
+            const totalCount = enrichedMovies.length;
+            const missingCount = Math.max(0, totalCount - localCount - downloadingCount);
+
+            return {
+                ...franchise,
+                totalCount,
+                localCount,
+                downloadingCount,
+                missingCount,
+                poster: franchise.poster || enrichedMovies[0]?.poster || '',
+                backdrop: franchise.backdrop || enrichedMovies[0]?.backdrop || enrichedMovies[0]?.poster || '',
+                movies: enrichedMovies
+            };
+        };
+
+        // Listar ou buscar franquias disponíveis
+        if (pathname === '/api/franchises' && req.method === 'GET') {
+            try {
+                const q = (urlObj.searchParams.get('q') || '').trim();
+                const category = (urlObj.searchParams.get('category') || '').trim();
+                let list = q ? searchFranchises(q) : getAllFranchises();
+                if (category && category !== 'all' && category !== 'Todas') {
+                    const catNorm = normalizeText(category);
+                    list = list.filter(f => normalizeText(f.category) === catNorm);
+                }
+
+                const unifiedLocals = await getUnifiedLocalMoviesForFranchiseStatus();
+                const enriched = list.map(f => enrichFranchiseWithStatus(f, unifiedLocals));
+
+                sendJsonResponse(req, res, 200, {
+                    franchises: enriched,
+                    total: enriched.length
+                }, 'private, max-age=15');
+            } catch (err) {
+                res.writeHead(500, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: err.message, franchises: [] }));
+            }
+            return;
+        }
+
+        // Descobrir franquia a qual um filme pertence (para exibir no modal de detalhes)
+        if (pathname === '/api/franchises/for-movie' && req.method === 'GET') {
+            try {
+                const imdbId = (urlObj.searchParams.get('imdbId') || urlObj.searchParams.get('id') || '').trim();
+                const title = (urlObj.searchParams.get('title') || '').trim();
+                const originalTitle = (urlObj.searchParams.get('originalTitle') || '').trim();
+
+                const found = await findFranchiseForMovie({ imdbId, title, originalTitle });
+                if (!found?.franchise) {
+                    sendJsonResponse(req, res, 200, { franchise: null, relatedFranchises: [] }, 'private, max-age=60');
+                    return;
+                }
+
+                const unifiedLocals = await getUnifiedLocalMoviesForFranchiseStatus();
+                const franchise = enrichFranchiseWithStatus(found.franchise, unifiedLocals);
+                const relatedFranchises = (found.relatedFranchises || []).map(rf => enrichFranchiseWithStatus(rf, unifiedLocals));
+
+                sendJsonResponse(req, res, 200, {
+                    franchise,
+                    relatedFranchises
+                }, 'private, max-age=20');
+            } catch (err) {
+                res.writeHead(500, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: err.message, franchise: null, relatedFranchises: [] }));
+            }
+            return;
+        }
+
+        // Obter detalhes de uma franquia específica pelo ID
+        if (pathname.startsWith('/api/franchises/') && pathname !== '/api/franchises/download' && pathname !== '/api/franchises/for-movie' && req.method === 'GET') {
+            try {
+                const id = decodeURIComponent(pathname.replace('/api/franchises/', '')).trim();
+                const rawFranchise = getFranchiseById(id);
+                if (!rawFranchise) {
+                    res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+                    res.end(JSON.stringify({ error: 'Franquia não encontrada' }));
+                    return;
+                }
+                const unifiedLocals = await getUnifiedLocalMoviesForFranchiseStatus();
+                const franchise = enrichFranchiseWithStatus(rawFranchise, unifiedLocals);
+                sendJsonResponse(req, res, 200, { franchise }, 'private, max-age=15');
+            } catch (err) {
+                res.writeHead(500, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: err.message }));
+            }
+            return;
+        }
+
+        // Iniciar download de franquia completa (ou filmes selecionados da franquia)
+        if (pathname === '/api/franchises/download' && req.method === 'POST') {
+            readJsonBody(req, res).then(async body => {
+                if (body === BODY_READ_FAILED) return;
+                try {
+                    const {
+                        franchiseId = '',
+                        franchiseName = '',
+                        imdbIds = null,
+                        movies: customMovies = null,
+                        preferredQuality = '1080p',
+                        audioPreference = 'pt-br',
+                        destination = 'local',
+                        skipExisting = true,
+                        forceDrive = false
+                    } = body || {};
+
+                    const catalogFranchise = franchiseId ? getFranchiseById(franchiseId) : null;
+                    const resolvedName = (franchiseName || catalogFranchise?.name || 'Franquia').replace(/[\\/:*?"<>|]/g, '').trim();
+                    let sourceMovies = Array.isArray(customMovies) && customMovies.length > 0
+                        ? customMovies
+                        : (catalogFranchise?.movies || []);
+
+                    if (Array.isArray(imdbIds) && imdbIds.length > 0 && sourceMovies.length > 0) {
+                        const wantedSet = new Set(imdbIds.map(id => String(id).trim().toLowerCase()));
+                        sourceMovies = sourceMovies.filter(m => wantedSet.has(String(m.imdbId || m.id || '').trim().toLowerCase()));
+                    }
+
+                    if (!sourceMovies || sourceMovies.length === 0) {
+                        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+                        res.end(JSON.stringify({ success: false, error: 'Nenhum filme informado para download da franquia.' }));
+                        return;
+                    }
+
+                    let isDriveTarget = destination === 'drive' || destination === 'gdrive';
+                    let redirectedToLocal = false;
+                    if (isDriveTarget && !forceDrive) {
+                        let driveFreeGB = null;
+                        try {
+                            if (PLATFORM_DOWNLOAD_PATH && fs.existsSync(PLATFORM_DOWNLOAD_PATH)) {
+                                const st = fs.statfsSync(PLATFORM_DOWNLOAD_PATH);
+                                driveFreeGB = (st.bfree * st.bsize) / (1024 ** 3);
+                            }
+                        } catch (_) {}
+                        if (driveFreeGB !== null && driveFreeGB < 2.5) {
+                            console.warn(`[TorrentService] Espaço insuficiente no Google Drive (${driveFreeGB.toFixed(1)} GB livres) para franquia "${resolvedName}". Redirecionando para Pasta Local.`);
+                            isDriveTarget = false;
+                            redirectedToLocal = true;
+                        }
+                    }
+
+                    const unifiedLocals = await getUnifiedLocalMoviesForFranchiseStatus();
+                    const statusSnapshot = enrichFranchiseWithStatus(
+                        { id: franchiseId || 'custom', name: resolvedName, movies: sourceMovies },
+                        unifiedLocals
+                    );
+
+                    const toProcess = [];
+                    const skipped = [];
+
+                    for (const mov of statusSnapshot.movies) {
+                        if (skipExisting && mov.isLocal) {
+                            skipped.push({ imdbId: mov.imdbId, title: mov.title, reason: 'already_local' });
+                            continue;
+                        }
+                        if (skipExisting && mov.isDownloading && mov.downloadStatus === 'downloading') {
+                            skipped.push({ imdbId: mov.imdbId, title: mov.title, reason: 'already_downloading' });
+                            continue;
+                        }
+                        toProcess.push(mov);
+                    }
+
+                    if (toProcess.length === 0) {
+                        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                        res.end(JSON.stringify({
+                            success: true,
+                            franchiseName: resolvedName,
+                            totalMovies: sourceMovies.length,
+                            queuedCount: 0,
+                            skippedCount: skipped.length,
+                            failedCount: 0,
+                            queued: [],
+                            skipped,
+                            failed: [],
+                            redirectedToLocal,
+                            message: `Todos os filmes selecionados de "${resolvedName}" já estão salvos ou em download!`
+                        }));
+                        return;
+                    }
+
+                    console.log(`[TorrentService] Iniciando download da franquia "${resolvedName}": ${toProcess.length} filme(s) em ${isDriveTarget ? 'Google Drive' : 'Pasta Local'} (${preferredQuality})`);
+
+                    const baseFolder = isDriveTarget ? PLATFORM_DOWNLOAD_PATH : SAVE_PATH;
+                    const queued = [];
+                    const failed = [];
+                    const usedInfoHashes = new Set(
+                        Array.from(downloadsRegistry.entries())
+                            .filter(([, v]) => v && v.quality !== 'Streaming')
+                            .map(([k]) => String(k).toLowerCase())
+                    );
+
+                    const fetchMovieRawStreams = async (mov) => {
+                        const imdbId = String(mov.imdbId || mov.id || '').trim();
+                        const title = mov.title || mov.originalTitle || 'Filme';
+                        if (!imdbId || !imdbId.startsWith('tt')) {
+                            return { mov, imdbId, title, error: 'IMDb ID inválido', rawStreams: null };
+                        }
+
+                        const streamPath = `movie/${imdbId}`;
+                        const [brRes, ptRes, allRes] = await Promise.allSettled([
+                            fetchJson(`https://torrentio.strem.fun/providers=yts,eztv,rarbg,1337x,thepiratebay,kickasstorrents,torrentgalaxy,magnetdl,horriblesubs,nyaasi,tokyotosho,anidex,comando,bludv|language=portuguese/stream/${streamPath}.json`),
+                            fetchJson(`https://torrentio.strem.fun/language=portuguese/stream/${streamPath}.json`),
+                            fetchJson(`https://torrentio.strem.fun/stream/${streamPath}.json`)
+                        ]);
+
+                        const rawStreams = [
+                            ...(brRes.status === 'fulfilled' && Array.isArray(brRes.value?.streams) ? brRes.value.streams : []),
+                            ...(ptRes.status === 'fulfilled' && Array.isArray(ptRes.value?.streams) ? ptRes.value.streams : []),
+                            ...(allRes.status === 'fulfilled' && Array.isArray(allRes.value?.streams) ? allRes.value.streams : [])
+                        ];
+
+                        return { mov, imdbId, title, error: null, rawStreams };
+                    };
+
+                    const fetchedBatches = [];
+                    const CONCURRENCY = 4;
+                    for (let i = 0; i < toProcess.length; i += CONCURRENCY) {
+                        const batch = toProcess.slice(i, i + CONCURRENCY);
+                        const batchResults = await Promise.all(batch.map(fetchMovieRawStreams));
+                        fetchedBatches.push(...batchResults);
+                    }
+
+                    for (const { mov, imdbId, title, error, rawStreams } of fetchedBatches) {
+                        if (error || !rawStreams) {
+                            failed.push({ imdbId, title, error: error || 'Falha ao buscar torrents' });
+                            continue;
+                        }
+
+                        const best = selectBestFranchiseMovieStream(rawStreams, {
+                            title,
+                            originalTitle: mov.originalTitle || title,
+                            year: mov.year || null,
+                            preferredQuality,
+                            audioPreference,
+                            excludeHashes: usedInfoHashes,
+                            buildMagnetFn: buildMagnet
+                        });
+
+                        if (!best || !best.magnetUri || !best.infoHash) {
+                            failed.push({ imdbId, title, error: 'Nenhuma fonte individual de torrent encontrada' });
+                            continue;
+                        }
+
+                        const infoHash = best.infoHash.toLowerCase();
+                        usedInfoHashes.add(infoHash);
+                        const folderTitle = mov.year ? `${title} (${mov.year})` : title;
+                        const org = getOrganizedDownloadPath(baseFolder, folderTitle, best.filename, {
+                            franchiseName: resolvedName
+                        });
+
+                        try {
+                            if (!fs.existsSync(org.targetPath)) {
+                                fs.mkdirSync(org.targetPath, { recursive: true });
+                            }
+                        } catch (_) {}
+
+                        const existingTorrent = getActiveTorrent(infoHash);
+                        const existingMeta = downloadsRegistry.get(infoHash);
+
+                        const metaItem = {
+                            id: infoHash,
+                            imdbId,
+                            title,
+                            quality: best.quality || '1080p Full HD',
+                            magnet: best.magnetUri,
+                            poster: mov.poster || existingMeta?.poster || `https://images.metahub.space/poster/medium/${imdbId}/img`,
+                            backdrop: mov.backdrop || existingMeta?.backdrop || `https://images.metahub.space/background/medium/${imdbId}/img`,
+                            overview: mov.overview || existingMeta?.overview || '',
+                            year: mov.year || existingMeta?.year || '',
+                            category: 'franchise',
+                            groupName: resolvedName,
+                            franchiseName: resolvedName,
+                            targetFileIdx: best.isMultiMoviePack && typeof best.fileIdx === 'number' ? best.fileIdx : null,
+                            targetFilename: best.isMultiMoviePack ? best.filename : null,
+                            isSeries: false,
+                            seriesName: null,
+                            season: null,
+                            episode: null,
+                            destination: isDriveTarget ? 'drive' : 'local',
+                            destinationPath: org.displayPath,
+                            savePath: existingTorrent?.path || org.targetPath,
+                            saveLocation: isDriveTarget ? 'Google Drive (G:\\Meu Drive\\cinelar)' : 'Pasta Local (D:\\Filmes)',
+                            status: existingTorrent?.done ? 'completed' : 'downloading',
+                            progress: existingTorrent ? parseFloat((existingTorrent.progress * 100).toFixed(1)) : 0,
+                            isPaused: false,
+                            errorMessage: null,
+                            error: null,
+                            createdAt: existingMeta?.createdAt || new Date().toISOString()
+                        };
+
+                        downloadsRegistry.set(infoHash, metaItem);
+
+                        if (existingTorrent) {
+                            try {
+                                if (existingTorrent.paused && typeof existingTorrent.resume === 'function') {
+                                    existingTorrent.resume();
+                                }
+                            } catch (_) {}
+                            attachPermanentTorrentHandlers(existingTorrent, infoHash);
+                        } else {
+                            const torrent = client.add(best.magnetUri, { path: org.targetPath });
+                            attachPermanentTorrentHandlers(torrent, infoHash);
+                        }
+
+                        queued.push({
+                            imdbId,
+                            title,
+                            year: mov.year || '',
+                            infoHash,
+                            quality: best.quality,
+                            audio: best.audio,
+                            size: best.size || '',
+                            seeders: best.seeders || 0,
+                            savePath: org.targetPath
+                        });
+                    }
+
+                    persistDownloads();
+
+                    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                    res.end(JSON.stringify({
+                        success: true,
+                        franchiseName: resolvedName,
+                        totalMovies: sourceMovies.length,
+                        queuedCount: queued.length,
+                        skippedCount: skipped.length,
+                        failedCount: failed.length,
+                        queued,
+                        skipped,
+                        failed,
+                        redirectedToLocal,
+                        message: queued.length > 0
+                            ? `${queued.length} ${queued.length === 1 ? 'filme' : 'filmes'} da franquia "${resolvedName}" ${queued.length === 1 ? 'foi adicionado' : 'foram adicionados'} à fila de downloads!`
+                            : `Nenhum novo filme pôde ser iniciado para "${resolvedName}".`
+                    }));
+                } catch (e) {
+                    res.writeHead(500, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ success: false, error: e.message }));
+                }
+            });
+            return;
+        }
+
         // Trending Movies (Backward-compatible, powered by SQLite)
         if (pathname === '/api/movies/trending' && req.method === 'GET') {
             const genre = urlObj.searchParams.get('genre') || 'all';
@@ -1916,62 +2426,22 @@ const server = http.createServer(async (req, res) => {
                     console.warn(`[TorrentService] Torrentio (PT) falhou: ${ptStreamsRes.reason?.message}`);
                 }
 
-                function isTorrentPortuguese(s) {
-                    const name = s.name || '';
-                    const title = s.title || '';
-                    const filename = s.behaviorHints?.filename || '';
-                    const full = `${name} ${title} ${filename}`;
-
-                    // Rastreadores ou tags brasileiras inequivocas
-                    const isBrTracker = /(?:\u2699\uFE0F|\u2699)?\s*(Comando|BluDV|Lapumia|Vizer|MegaFilmes|BaixarFilme|ThePirateFilmes|StarckFilmes)/i.test(full);
-                    const hasPtFlag = /(?:\uD83C\uDDE7\uD83C\uDDF7|\uD83C\uDDF5\uD83C\uDDF9)/.test(full);
-                    const hasPtWord = /dublado|áudio dublado|audio dublado|nacional|portuguese|português|portugues|brazilian|brasil|\bpt-br\b|\bptbr\b|\bpt-pt\b|\blegenda\b|\blegendado\b/i.test(full);
-
-                    // Se tiver 'dual' ou 'dual audio', só vale se tiver indicação de português (bandeira ou palavra PT) ou tracker BR
-                    const isDualAudio = /dual[\s\-\.]*audio|dual[\s\-\.]*áudio|\bdual\b/i.test(full);
-                    if (isDualAudio && (hasPtFlag || hasPtWord || isBrTracker)) {
-                        return { isPt: true, isDubbed: true };
-                    }
-
-                    if (isBrTracker) {
-                        return { isPt: true, isDubbed: /dublado|dual/i.test(full) };
-                    }
-
-                    // Se tiver indicador explícito de PT
-                    if (hasPtFlag || hasPtWord) {
-                        // Excluir falsos positivos de línguas que não têm áudio/legenda PT
-                        if (/hindi|telugu|tamil|rutracker/i.test(full) && !hasPtFlag && !/dublado/i.test(full)) {
-                            return { isPt: false, isDubbed: false };
-                        }
-                        const isDubbed = /dublado|áudio dublado|audio dublado|nacional/i.test(full) || isDualAudio;
-                        return { isPt: true, isDubbed };
-                    }
-
-                    return { isPt: false, isDubbed: false };
-                }
-
-                function isTorrentCam(fullText) {
-                    return /\b(cam|hdcam|camrip|telesync|ts|telecine|tc|screener|scr|dvdscr)\b/i.test(fullText);
-                }
-
-                function detectTorrentQuality(fullText) {
-                    if (isTorrentCam(fullText)) return 'HDCAM (Cinema)';
-                    if (/\b(4k|2160p|uhd)\b/i.test(fullText)) return '4K UHD';
-                    if (/\b(1080p|fhd|full[\s\-\.]*hd)\b/i.test(fullText)) return '1080p Full HD';
-                    if (/\b(720p|hd)\b/i.test(fullText)) return '720p HD';
-                    if (/\b(480p|sd|dvdrip)\b/i.test(fullText)) return '480p SD';
-                    return '1080p Full HD';
-                }
-
                 function getTorrentStreamScore(s) {
                     let score = 0;
                     // 1. Prioridade máxima para Dublado / Dual Áudio
                     if (s.isDubbed) score += 10000;
                     else if (s.isPortuguese) score += 5000;
 
-                    // 2. Penalidade drástica para CAM (gravação de cinema)
+                    // 2. Penalidade drástica para CAM (gravação de cinema) e falsos positivos de séries em filmes
                     if (s.isCam) {
                         score -= 20000;
+                    }
+                    const text = `${s.filename || ''} ${s.rawTitle || ''}`.toLowerCase();
+                    if (!isSeries && /\bs\d{1,2}e\d{1,2}\b|\btemporada\s*\d+/i.test(text)) {
+                        score -= 50000;
+                    }
+                    if (!isSeries && typeof s.fileIdx === 'number' && s.fileIdx >= 8) {
+                        score -= 15000;
                     }
 
                     // 3. Resolução de imagem digital
@@ -1982,13 +2452,17 @@ const server = http.createServer(async (req, res) => {
                     else score += 1500;
 
                     // 4. Tipo de release (BluRay e WEB-DL têm bitrates superiores)
-                    const text = `${s.filename || ''} ${s.rawTitle || ''}`.toLowerCase();
                     if (/bluray|remux|bdrip/i.test(text)) score += 500;
                     else if (/web-dl|webdl/i.test(text)) score += 400;
                     else if (/webrip/i.test(text)) score += 300;
 
-                    // 5. Seeders para desempate entre torrents da mesma qualidade
-                    score += Math.min(s.seeders || 0, 500);
+                    // 5. Saúde real: torrents sem seeds nunca devem ficar acima de opções ativas
+                    const seeds = s.seeders || 0;
+                    if (seeds === 0) {
+                        score -= 6000;
+                    } else {
+                        score += Math.min(seeds, 500) * 3;
+                    }
                     return score;
                 }
 
@@ -2037,6 +2511,7 @@ const server = http.createServer(async (req, res) => {
 
                         streamMap.set(key, {
                             infoHash: key,
+                            fileIdx: typeof s.fileIdx === 'number' ? s.fileIdx : undefined,
                             quality,
                             audio,
                             isPortuguese: true,
@@ -2101,6 +2576,7 @@ const server = http.createServer(async (req, res) => {
 
                         streamMap.set(key, {
                             infoHash: key,
+                            fileIdx: typeof s.fileIdx === 'number' ? s.fileIdx : undefined,
                             quality,
                             audio: 'Áudio Original / Legenda',
                             isPortuguese: false,
@@ -2718,12 +3194,14 @@ const server = http.createServer(async (req, res) => {
             // Libera canPlay com 1MB baixado, progresso > 0.05% ou se o arquivo já tem metadados prontos
             const canPlay = downloadedBytes > 1024 * 1024 || torrent.progress > 0.005 || Boolean(videoFile && torrent.ready);
 
+            const streamMode = videoFile && /\.(mkv|avi|wmv|flv|mov|ts|vob)$/i.test(videoFile.name) && RESOLVED_FFMPEG ? 'remux' : 'direct';
             res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
             res.end(JSON.stringify({
                 ready: torrent.ready,
                 name: torrent.name,
                 fileName: videoFile?.name || '',
                 fileLength: videoFile?.length || 0,
+                streamMode,
                 progress: (torrent.progress * 100).toFixed(1),
                 downloadSpeed: formatBytes(torrent.downloadSpeed) + '/s',
                 numPeers: torrent.numPeers,
@@ -3091,13 +3569,62 @@ const server = http.createServer(async (req, res) => {
                 return;
             }
 
+            const reqFileIdx = urlObj.searchParams.has('fileIdx') ? parseInt(urlObj.searchParams.get('fileIdx'), 10) : NaN;
+            const pickVideoFile = (files) => {
+                if (!Array.isArray(files) || files.length === 0) return null;
+                if (Number.isInteger(reqFileIdx) && reqFileIdx >= 0 && files[reqFileIdx]) {
+                    return files[reqFileIdx];
+                }
+                return selectBestVideoFile(files);
+            };
+
             if (torrent.ready && torrent.files && torrent.files.length > 0) {
-                const videoFile = selectBestVideoFile(torrent.files);
+                const videoFile = pickVideoFile(torrent.files);
                 streamFile(videoFile);
-            } else {
-                torrent.once('ready', () => {
-                    const videoFile = selectBestVideoFile(torrent.files);
+            } else if (req.method === 'HEAD') {
+                // Em requisições HEAD, não bloqueia indefinidamente o player se os metadados DHT ainda estiverem carregando
+                let settled = false;
+                const finishPendingHead = () => {
+                    if (settled) return;
+                    settled = true;
+                    torrent.off('ready', onReadyHead);
+                    clearTimeout(headTimer);
+                    if (!res.headersSent && !res.destroyed) {
+                        res.writeHead(200, {
+                            'Content-Type': 'video/mp4',
+                            'Accept-Ranges': 'bytes',
+                            'X-Stream-Mode': 'direct',
+                            'X-Torrent-Pending': '1',
+                            'X-FFmpeg-Available': RESOLVED_FFMPEG ? '1' : '0',
+                            'Access-Control-Expose-Headers': 'Content-Range, Accept-Ranges, Content-Length, X-Media-Duration, X-Stream-Mode, X-FFmpeg-Available, X-Torrent-Pending'
+                        });
+                        res.end();
+                    }
+                };
+                const onReadyHead = () => {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(headTimer);
+                    if (res.destroyed || res.writableEnded) return;
+                    const videoFile = pickVideoFile(torrent.files);
                     streamFile(videoFile);
+                };
+                const headTimer = setTimeout(finishPendingHead, 1800);
+                torrent.once('ready', onReadyHead);
+                req.once('close', () => {
+                    settled = true;
+                    clearTimeout(headTimer);
+                    torrent.off('ready', onReadyHead);
+                });
+            } else {
+                const onReadyGet = () => {
+                    if (res.destroyed || res.writableEnded) return;
+                    const videoFile = pickVideoFile(torrent.files);
+                    streamFile(videoFile);
+                };
+                torrent.once('ready', onReadyGet);
+                req.once('close', () => {
+                    torrent.off('ready', onReadyGet);
                 });
             }
             return;
@@ -3109,7 +3636,7 @@ const server = http.createServer(async (req, res) => {
                 if (body === BODY_READ_FAILED) return;
                 try {
                     const data = body;
-                    const { magnet, imdbId, title, quality, filename, isSeries, seriesName, season, episode, overview, year } = data;
+                    const { magnet, imdbId, title, quality, filename, isSeries, seriesName, season, episode, overview, year, franchiseName } = data;
                     let poster = data.poster || '';
                     let backdrop = data.backdrop || poster;
 
@@ -3162,7 +3689,7 @@ const server = http.createServer(async (req, res) => {
                         }
                     }
                     const baseFolder = isDriveTarget ? PLATFORM_DOWNLOAD_PATH : SAVE_PATH;
-                    const org = getOrganizedDownloadPath(baseFolder, title, filename, { isSeries, seriesName, season, episode });
+                    const org = getOrganizedDownloadPath(baseFolder, title, filename, { isSeries, seriesName, season, episode, franchiseName });
                     try {
                         if (!fs.existsSync(org.targetPath)) {
                             fs.mkdirSync(org.targetPath, { recursive: true });
@@ -3198,8 +3725,9 @@ const server = http.createServer(async (req, res) => {
                         year: year || existingMeta?.year || '',
                         category: org.category,
                         groupName: org.groupName,
+                        franchiseName: franchiseName || (org.category === 'franchise' ? org.groupName : null),
                         isSeries: Boolean(isSeries || org.category === 'series'),
-                        seriesName: seriesName || org.groupName,
+                        seriesName: (isSeries || org.category === 'series') ? (seriesName || org.groupName) : null,
                         season: season || null,
                         episode: episode || null,
                         destination: isDriveTarget ? 'drive' : 'local',

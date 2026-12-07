@@ -5,6 +5,7 @@ export const ONLINE_NAV_ITEMS = [
   { id: 'home', label: 'Início' },
   { id: 'movies', label: 'Filmes' },
   { id: 'series', label: 'Séries' },
+  { id: 'franchises', label: 'Franquias' },
   { id: 'favorites', label: 'Favoritos' },
   { id: 'local', label: 'Local / Drive' },
   { id: 'downloads', label: 'Downloads' },

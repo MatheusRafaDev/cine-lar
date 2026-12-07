@@ -3,10 +3,12 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Header, NAV_ITEMS, ONLINE_NAV_ITEMS, OFFLINE_NAV_ITEMS } from './components/Header';
 import { DesktopTitlebar } from './components/DesktopTitlebar';
 const MovieDetailsModal = lazy(() => import('./components/MovieDetailsModal').then(m => ({ default: m.MovieDetailsModal })));
+const FranchiseModal = lazy(() => import('./components/FranchiseModal').then(m => ({ default: m.FranchiseModal })));
 const CinemaPlayer = lazy(() => import('./components/CinemaPlayer').then(m => ({ default: m.CinemaPlayer })));
 const HomeView = lazy(() => import('./views/HomeView').then(m => ({ default: m.HomeView })));
 const MoviesView = lazy(() => import('./views/MoviesView').then(m => ({ default: m.MoviesView })));
 const SeriesView = lazy(() => import('./views/SeriesView').then(m => ({ default: m.SeriesView })));
+const FranchisesView = lazy(() => import('./views/FranchisesView').then(m => ({ default: m.FranchisesView })));
 const FavoritesView = lazy(() => import('./views/FavoritesView').then(m => ({ default: m.FavoritesView })));
 const LocalFolderView = lazy(() => import('./views/LocalFolderView').then(m => ({ default: m.LocalFolderView })));
 const DownloadsView = lazy(() => import('./views/DownloadsView').then(m => ({ default: m.DownloadsView })));
@@ -17,6 +19,7 @@ import {
   getMovies,
   getSeries,
   getGenres,
+  getFranchises,
   getLocalMovies,
   getLocalLibraryData,
   getDriveMovies,
@@ -67,6 +70,12 @@ export function App() {
   const [watchHistory, setWatchHistory] = useState([]);
   const [favorites, setFavorites] = useState([]);
   const [selectedMovie, setSelectedMovie] = useState(null);
+  const [selectedFranchise, setSelectedFranchise] = useState(null);
+  const [relatedFranchises, setRelatedFranchises] = useState([]);
+  const [franchisesList, setFranchisesList] = useState([]);
+  const [isFranchisesLoading, setIsFranchisesLoading] = useState(false);
+  const [franchiseSearchQuery, setFranchiseSearchQuery] = useState('');
+  const [franchiseCategory, setFranchiseCategory] = useState('Todas');
   const [activeStream, setActiveStream] = useState(null);
   const [toastMessage, setToastMessage] = useState('');
   const [serverStatus, setServerStatus] = useState('checking');
@@ -177,9 +186,23 @@ export function App() {
   const [loadedAllMovies, setLoadedAllMovies] = useState(false);
   const [loadedAllSeries, setLoadedAllSeries] = useState(false);
 
+  const refreshFranchises = useCallback(async () => {
+    setIsFranchisesLoading(true);
+    try {
+      const list = await getFranchises();
+      if (Array.isArray(list)) {
+        setFranchisesList(list);
+      }
+    } catch (_) {
+    } finally {
+      setIsFranchisesLoading(false);
+    }
+  }, []);
+
   const loadHomeCatalog = useCallback(async () => {
     setIsHomeLoading(true);
     try {
+      refreshFranchises();
       const [trending, genres] = await Promise.all([getTrendingMovies(), getGenres()]);
       setTrendingMovies(trending);
       const topMovieGenres = genres.filter(g => g.id !== 'all').slice(0, 4);
@@ -449,6 +472,14 @@ export function App() {
       });
     }
 
+    if (franchisesList.length > 0) {
+      list.push({
+        id: 'franchises-featured',
+        title: 'Franquias Completas (Homem de Ferro, Vingadores & Mais)',
+        movies: franchisesList.slice(0, 18)
+      });
+    }
+
     const isStrictDriveMovie = (m) => {
       if (!m) return false;
       const p = String(m.filePath || m.videoPath || '').toLowerCase();
@@ -487,7 +518,7 @@ export function App() {
     genreSections.slice(0, 4).forEach(s => list.push(s));
 
     return list;
-  }, [watchHistory, favorites, trendingMovies, seriesGenreSections, localMovies, driveMovies, genreSections]);
+  }, [watchHistory, favorites, trendingMovies, seriesGenreSections, franchisesList, localMovies, driveMovies, genreSections]);
 
   // Filtros disponíveis na visualização local: Pasta Local (PC) | Nuvem (Google Drive) | Todos | Franquias
   // Quando o PC estiver desligado, limita estritamente ao Google Drive
@@ -724,7 +755,7 @@ export function App() {
   }, [localMovies, driveMovies, downloads]);
 
   const enrichMovieWithLocalStatus = useCallback((movie) => {
-    if (!movie) return movie;
+    if (!movie || movie.isFranchise || movie.type === 'franchise') return movie;
     if (movie.isLocal && (movie.filePath || movie.videoPath)) return movie;
 
     const normalizeKey = (str) => {
@@ -809,6 +840,78 @@ export function App() {
     }));
   }, [genreSections, enrichMovieWithLocalStatus]);
 
+  const enrichedMoviesTabSections = useMemo(() => {
+    const base = enrichedGenreSections || [];
+    if (franchisesList.length > 0) {
+      return [
+        {
+          id: 'franchises-featured',
+          title: 'Franquias & Sagas Completas',
+          movies: franchisesList.slice(0, 18)
+        },
+        ...base
+      ];
+    }
+    return base;
+  }, [franchisesList, enrichedGenreSections]);
+
+  const franchiseSections = useMemo(() => {
+    if (!franchisesList || franchisesList.length === 0) return [];
+    const norm = (s) => String(s || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim();
+
+    const qNorm = norm(franchiseSearchQuery);
+    let filtered = franchisesList;
+
+    if (franchiseCategory && franchiseCategory !== 'Todas') {
+      filtered = filtered.filter(f => f.category === franchiseCategory);
+    }
+
+    if (qNorm) {
+      filtered = filtered.filter(f => {
+        const hay = [
+          norm(f.name),
+          norm(f.subtitle),
+          norm(f.category),
+          ...(f.aliases || []).map(norm),
+          ...(f.movies || []).flatMap(m => [norm(m.title), norm(m.originalTitle)])
+        ].join(' ');
+        return qNorm.split(/\s+/).filter(Boolean).every(tok => hay.includes(tok));
+      });
+    }
+
+    if (filtered.length === 0) return [];
+
+    if (qNorm || (franchiseCategory && franchiseCategory !== 'Todas')) {
+      return [{
+        id: 'franchises-filtered',
+        title: qNorm ? `Resultados para "${franchiseSearchQuery}"` : franchiseCategory,
+        movies: filtered
+      }];
+    }
+
+    const categories = ['Super-Heróis', 'Ação & Aventura', 'Ficção & Fantasia', 'Animação & Família', 'Terror & Suspense'];
+    const sections = [{
+      id: 'franchises-popular',
+      title: 'Sagas Mais Populares (Homem de Ferro, Vingadores & Clássicos)',
+      movies: filtered.slice(0, 12)
+    }];
+    categories.forEach(cat => {
+      const items = filtered.filter(f => f.category === cat);
+      if (items.length > 0) {
+        sections.push({
+          id: `franchise-cat-${norm(cat).replace(/\s+/g, '-')}`,
+          title: cat,
+          movies: items
+        });
+      }
+    });
+    return sections;
+  }, [franchisesList, franchiseSearchQuery, franchiseCategory]);
+
   const enrichedHomeSections = useMemo(() => {
     if (!homeSections || homeSections.length === 0) return [];
     return homeSections.map(sec => ({
@@ -834,12 +937,13 @@ export function App() {
   // 3. Cálculo dinâmico do número de linhas e colunas para a navegação espacial
   const currentSections = useMemo(() => {
     if (activeTab === 'home') return enrichedHomeSections;
-    if (activeTab === 'movies') return enrichedGenreSections;
+    if (activeTab === 'movies') return enrichedMoviesTabSections;
     if (activeTab === 'series') return enrichedSeriesGenreSections;
+    if (activeTab === 'franchises') return franchiseSections;
     if (activeTab === 'favorites') return favoritesGridRows;
     if (activeTab === 'local') return localGridRows;
     return [];
-  }, [activeTab, enrichedHomeSections, enrichedGenreSections, enrichedSeriesGenreSections, favoritesGridRows, localGridRows]);
+  }, [activeTab, enrichedHomeSections, enrichedMoviesTabSections, enrichedSeriesGenreSections, franchiseSections, favoritesGridRows, localGridRows]);
 
   const rowCount = useMemo(() => {
     if (activeTab === 'downloads') return Math.max(1, downloads.length);
@@ -1414,6 +1518,21 @@ export function App() {
 
 
 
+  const handleOpenFranchise = useCallback((franchiseItem, related = []) => {
+    if (!franchiseItem) return;
+    setSelectedFranchise(franchiseItem);
+    setRelatedFranchises(Array.isArray(related) ? related : []);
+  }, []);
+
+  const handleSelectMediaItem = useCallback((item) => {
+    if (!item) return;
+    if (item.isFranchise || item.type === 'franchise') {
+      handleOpenFranchise(item, []);
+    } else {
+      setSelectedMovie(item);
+    }
+  }, [handleOpenFranchise]);
+
   const handleLongPress = useCallback(({ zone, heroIndex, rowIndex, colIndex, resultsColIndex }) => {
     let target = null;
     if (zone === 'hero') {
@@ -1437,9 +1556,9 @@ export function App() {
       }
     }
     if (target) {
-      setSelectedMovie(target);
+      handleSelectMediaItem(target);
     }
-  }, [activeTab, heroMovie, downloads, favoritesGridRows, localGridRows, currentSections]);
+  }, [activeTab, heroMovie, downloads, favoritesGridRows, localGridRows, currentSections, handleSelectMediaItem]);
 
   // Menus de navegação dinâmicos: no modo offline, exibe exclusivamente o Google Drive e Configurações
   const navItems = useMemo(() => {
@@ -1461,7 +1580,7 @@ export function App() {
   // 4. Integração do Hook Espacial Ultra-Rápido
   const nav = useSpatialNav({
     isPlayerOpen: Boolean(activeStream),
-    isModalOpen: Boolean(selectedMovie),
+    isModalOpen: Boolean(selectedMovie || selectedFranchise),
     isSeeMoreOpen: false,
     modalActionRef,
     modalStreamBaseIndex,
@@ -1498,6 +1617,13 @@ export function App() {
       if (activeStream) {
         setActiveStream(null);
         refreshUserData();
+        return true;
+      }
+      if (selectedFranchise) {
+        if (modalActionRef.current && modalActionRef.current.handleBack && modalActionRef.current.handleBack()) {
+          return true;
+        }
+        setSelectedFranchise(null);
         return true;
       }
       if (selectedMovie) {
@@ -1636,7 +1762,9 @@ export function App() {
           }
           if (sec.movies[colIndex]) {
             const mov = sec.movies[colIndex];
-            if (sec.id === 'continue-watching') {
+            if (mov.isFranchise || mov.type === 'franchise') {
+              handleOpenFranchise(mov, []);
+            } else if (sec.id === 'continue-watching') {
               handlePlayMovieDirect(mov);
             } else if (isPlayKey) {
               handlePlayMovieDirect(mov);
@@ -1745,6 +1873,19 @@ export function App() {
       return;
     }
 
+    // 3.5. Franquias Completas: navega para a aba Franquias
+    if (secId === 'franchises-featured' || secId.startsWith('franchise') || title.includes('franquia')) {
+      if (navRef.current) {
+        navRef.current.setRowIndex(0);
+        navRef.current.setColIndex(0);
+        navRef.current.setActiveZone('rows');
+      }
+      handleSelectTab('franchises');
+      refreshFranchises();
+      showToast('Exibindo todas as Franquias Completas...');
+      return;
+    }
+
     // 4. Séries em Destaque / Séries: navega para a aba de Séries
     if (sec.isSeries || secId === 'series-popular' || secId.startsWith('series') || title.includes('série')) {
       handleSelectTab('series');
@@ -1838,13 +1979,15 @@ export function App() {
                 rowIndex={nav.rowIndex}
                 colIndex={nav.colIndex}
                 onSelectMovie={(mov, isContinue) => {
-                  if (isContinue) {
+                  if (mov?.isFranchise || mov?.type === 'franchise') {
+                    handleOpenFranchise(mov, []);
+                  } else if (isContinue) {
                     handlePlayMovieDirect(mov);
                   } else {
                     setSelectedMovie(mov);
                   }
                 }}
-                onContextMenuMovie={(mov) => setSelectedMovie(mov)}
+                onContextMenuMovie={handleSelectMediaItem}
                 onPlayHero={() => handlePlayMovieDirect(heroMovie)}
                 onInfoHero={() => setSelectedMovie(heroMovie)}
                 onSeeMore={handleOpenSeeMore}
@@ -1865,12 +2008,12 @@ export function App() {
               transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
             >
               <MoviesView
-                genreSections={enrichedGenreSections}
+                genreSections={enrichedMoviesTabSections}
                 activeZone={nav.activeZone}
                 rowIndex={nav.rowIndex}
                 colIndex={nav.colIndex}
-                onSelectMovie={setSelectedMovie}
-                onContextMenuMovie={(mov) => setSelectedMovie(mov)}
+                onSelectMovie={handleSelectMediaItem}
+                onContextMenuMovie={handleSelectMediaItem}
                 onSeeMore={handleOpenSeeMore}
                 serverStatus={serverStatus}
                 isLoading={isMoviesLoading}
@@ -1898,6 +2041,41 @@ export function App() {
                 onSeeMore={handleOpenSeeMore}
                 serverStatus={serverStatus}
                 isLoading={isSeriesLoading}
+                onRetryConnection={retryServerConnection}
+              />
+            </motion.div>
+          )}
+
+          {activeTab === 'franchises' && (
+            <motion.div
+              key="franchises"
+              className="tv-view-motion-wrapper"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            >
+              <FranchisesView
+                sections={franchiseSections}
+                totalFranchises={franchisesList.length}
+                searchQuery={franchiseSearchQuery}
+                onSearchChange={(val) => {
+                  setFranchiseSearchQuery(val);
+                  navRef.current?.setRowIndex(0);
+                  navRef.current?.setColIndex(0);
+                }}
+                selectedCategory={franchiseCategory}
+                onSelectCategory={(cat) => {
+                  setFranchiseCategory(cat);
+                  navRef.current?.setRowIndex(0);
+                  navRef.current?.setColIndex(0);
+                }}
+                activeZone={nav.activeZone}
+                rowIndex={nav.rowIndex}
+                colIndex={nav.colIndex}
+                onSelectFranchise={(f) => handleOpenFranchise(f, [])}
+                serverStatus={serverStatus}
+                isLoading={isFranchisesLoading}
                 onRetryConnection={retryServerConnection}
               />
             </motion.div>
@@ -2001,7 +2179,7 @@ export function App() {
                 searchRowIndex={nav.searchRowIndex}
                 searchColIndex={nav.searchColIndex}
                 resultsColIndex={nav.resultsColIndex}
-                onSelectMovie={setSelectedMovie}
+                onSelectMovie={handleSelectMediaItem}
                 searchActionRef={searchInputRef}
                 serverStatus={serverStatus}
                 onRetryConnection={retryServerConnection}
@@ -2039,12 +2217,14 @@ export function App() {
             key={selectedMovie.id || selectedMovie.imdbId || 'movie-modal'}
             movie={selectedMovie ? enrichMovieWithLocalStatus(selectedMovie) : null}
             storage={downloadsStorage}
-            isZoneFocused={nav.activeZone === 'modal'}
+            isZoneFocused={nav.activeZone === 'modal' && !selectedFranchise}
             focusedIndex={nav.modalIndex}
-            modalActionRef={modalActionRef}
+            modalActionRef={selectedFranchise ? null : modalActionRef}
             onToggleFavorite={refreshUserData}
             onDeleteLocal={executeDeleteLocalMovie}
             onDownloadStarted={refreshDownloadsInfo}
+            onOpenFranchise={(fInfo, rel) => handleOpenFranchise(fInfo, rel)}
+            onSwitchMovie={(nextMov) => setSelectedMovie(enrichMovieWithLocalStatus(nextMov))}
             onClose={() => {
               setSelectedMovie(null);
               refreshUserData();
@@ -2053,6 +2233,45 @@ export function App() {
               setSelectedMovie(null);
               setActiveStream(streamData);
               refreshUserData();
+            }}
+          />
+        )}
+      </AnimatePresence>
+
+      {/* Modal de Franquia Completa (Download em Lote de Sagas) */}
+      <AnimatePresence>
+        {selectedFranchise && (
+          <FranchiseModal
+            key={selectedFranchise.id || 'franchise-modal'}
+            franchise={selectedFranchise}
+            relatedFranchises={relatedFranchises}
+            storage={downloadsStorage}
+            modalActionRef={modalActionRef}
+            onClose={() => setSelectedFranchise(null)}
+            onSwitchFranchise={(nextF) => {
+              const nextRelated = [
+                selectedFranchise,
+                ...relatedFranchises.filter(r => r.id !== nextF.id)
+              ].filter(r => r && r.id !== nextF.id);
+              setSelectedFranchise(nextF);
+              setRelatedFranchises(nextRelated);
+            }}
+            onOpenMovie={(mov) => {
+              setSelectedFranchise(null);
+              if (mov.isLocal && (mov.filePath || mov.videoPath)) {
+                handlePlayMovieDirect(mov);
+              } else {
+                setSelectedMovie(enrichMovieWithLocalStatus(mov));
+              }
+            }}
+            onDownloadStarted={() => {
+              refreshDownloadsInfo();
+              refreshFranchises();
+            }}
+            onGoToDownloads={() => {
+              setSelectedFranchise(null);
+              setSelectedMovie(null);
+              handleSelectTab('downloads');
             }}
           />
         )}
@@ -2088,7 +2307,7 @@ export function App() {
       </AnimatePresence>
 
       {/* Barra de Atalhos Coloridos do Controle da TV (Samsung / Tizen) */}
-      {!activeStream && !selectedMovie && (
+      {!activeStream && !selectedMovie && !selectedFranchise && (
         <aside className="tv-remote-hints" aria-label="Atalhos coloridos do controle remoto">
           <div className="tv-hint-item">
             <span className="tv-hint-dot red" />

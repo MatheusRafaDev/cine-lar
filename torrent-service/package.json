@@ -11,6 +11,6 @@
     "start": "node server.js"
   },
   "dependencies": {
-    "webtorrent": "^2.5.11"
+    "webtorrent": "^3.0.21"
   }
 }

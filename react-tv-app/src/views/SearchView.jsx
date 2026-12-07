@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { searchMovies, getTrendingMovies } from '../services/api';
+import { searchMovies, getTrendingMovies, getFranchises } from '../services/api';
 import { MovieCard } from '../components/MovieCard';
 import { ServerStatusPanel } from '../components/StatusStatePanel';
 
@@ -62,9 +62,12 @@ export function SearchView({
     }
     setLoading(true);
     try {
-      const res = await searchMovies(q);
+      const [movieRes, franchiseRes] = await Promise.all([
+        searchMovies(q),
+        getFranchises({ q })
+      ]);
       if (searchSeqRef.current === seq) {
-        setResults(res);
+        setResults([...(franchiseRes || []).slice(0, 6), ...(movieRes || [])]);
       }
     } catch (_) {
       if (searchSeqRef.current === seq) {

@@ -7,6 +7,7 @@ import {
   getSeasonTorrents,
   downloadSeason,
   downloadAllSeries,
+  getFranchiseForMovie,
   isFavorite,
   toggleFavorite,
   startDownload,
@@ -101,7 +102,9 @@ export function MovieDetailsModal({
   modalActionRef,
   onToggleFavorite,
   onDeleteLocal,
-  onDownloadStarted
+  onDownloadStarted,
+  onOpenFranchise,
+  onSwitchMovie
 }) {
   const [details, setDetails] = useState(movie);
   const [loading, setLoading] = useState(false);
@@ -135,6 +138,8 @@ export function MovieDetailsModal({
   const [loadingSeasonPacks, setLoadingSeasonPacks] = useState(false);
   const [posterFailed, setPosterFailed] = useState(false);
   const [resolvedPoster, setResolvedPoster] = useState('');
+  const [franchiseInfo, setFranchiseInfo] = useState(null);
+  const [relatedFranchises, setRelatedFranchises] = useState([]);
   const toastTimerRef = useRef(null);
 
   useEffect(() => () => {
@@ -196,7 +201,20 @@ export function MovieDetailsModal({
           if (isMounted) setLoading(false);
         });
     } else {
-      // Carrega detalhes do filme e streams
+      // Carrega detalhes do filme e streams + detecta franquia associada
+      setFranchiseInfo(null);
+      setRelatedFranchises([]);
+      getFranchiseForMovie({
+        imdbId: movie.imdbId || (String(movie.id || '').startsWith('tt') ? movie.id : ''),
+        title: movie.title || movie.name || '',
+        originalTitle: movie.original_title || movie.originalTitle || ''
+      }).then(res => {
+        if (isMounted && res?.franchise) {
+          setFranchiseInfo(res.franchise);
+          setRelatedFranchises(res.relatedFranchises || []);
+        }
+      }).catch(() => {});
+
       getMovieDetails(movie)
         .then(res => {
           if (isMounted && res) {
@@ -659,6 +677,20 @@ export function MovieDetailsModal({
       });
     }
 
+    // 4.5. Baixar Franquia Completa (quando o filme pertence a uma franquia)
+    if (!isSeries && franchiseInfo && franchiseInfo.movies?.length > 1 && onOpenFranchise) {
+      const missingCount = Number(franchiseInfo.missingCount ?? franchiseInfo.totalCount ?? franchiseInfo.movies.length);
+      list.push({
+        id: 'download_franchise',
+        icon: 'collections_bookmark',
+        label: missingCount > 0
+          ? `Baixar Franquia (${franchiseInfo.totalCount || franchiseInfo.movies.length})`
+          : `Ver Franquia (${franchiseInfo.totalCount || franchiseInfo.movies.length})`,
+        isDownloadAll: true,
+        action: () => onOpenFranchise(franchiseInfo, relatedFranchises)
+      });
+    }
+
     // 5. Minha Lista (Favoritos)
     list.push({
       id: 'fav',
@@ -699,6 +731,9 @@ export function MovieDetailsModal({
     handleToggleFav,
     handleRemoveHistory,
     onDeleteLocal,
+    onOpenFranchise,
+    franchiseInfo,
+    relatedFranchises,
     movie,
     details
   ]);
@@ -887,6 +922,74 @@ export function MovieDetailsModal({
         {/* Corpo do Modal: Sinopse, Temporadas e Lista de Torrents */}
         <div className="tv-modal-body">
           <p className="tv-modal-synopsis">{synopsis}</p>
+
+          {/* Seção de Franquia Associada (ex: Homem de Ferro, Os Vingadores, Harry Potter) */}
+          {!isSeries && franchiseInfo && franchiseInfo.movies?.length > 1 && (
+            <div className="tv-modal-franchise-box">
+              <div className="tv-modal-franchise-header">
+                <div>
+                  <div className="tv-modal-franchise-title-row">
+                    <span className="material-icons" style={{ fontSize: '20px', color: '#D97757' }}>
+                      {franchiseInfo.icon || 'collections_bookmark'}
+                    </span>
+                    <h3>Franquia: {franchiseInfo.name}</h3>
+                    <span className="tv-franchise-badge">{franchiseInfo.totalCount || franchiseInfo.movies.length} filmes</span>
+                  </div>
+                  <p className="tv-modal-franchise-sub">
+                    {franchiseInfo.localCount > 0
+                      ? `${franchiseInfo.localCount} de ${franchiseInfo.totalCount} já salvos • `
+                      : ''}
+                    {franchiseInfo.missingCount > 0
+                      ? `${franchiseInfo.missingCount} disponível(is) para baixar a franquia completa`
+                      : 'Todos os filmes desta franquia já estão salvos!'}
+                  </p>
+                </div>
+
+                {onOpenFranchise && (
+                  <button
+                    type="button"
+                    className="tv-btn tv-btn-download-all"
+                    onClick={() => onOpenFranchise(franchiseInfo, relatedFranchises)}
+                  >
+                    <span className="material-icons" style={{ fontSize: '18px' }}>download_for_offline</span>
+                    <span>
+                      {franchiseInfo.missingCount > 0
+                        ? `Baixar Franquia Completa (${franchiseInfo.missingCount})`
+                        : 'Abrir Franquia Completa'}
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              <div className="tv-modal-franchise-strip">
+                {franchiseInfo.movies.map((fMov, idx) => {
+                  const currentImdb = String(details?.imdbId || movie?.imdbId || details?.id || movie?.id || '').toLowerCase();
+                  const isCurrent = currentImdb && String(fMov.imdbId || fMov.id || '').toLowerCase() === currentImdb;
+                  return (
+                    <button
+                      key={fMov.imdbId || fMov.id || idx}
+                      type="button"
+                      className={`tv-modal-franchise-item ${isCurrent ? 'current' : ''}`}
+                      onClick={() => {
+                        if (!isCurrent && onSwitchMovie) {
+                          onSwitchMovie(fMov);
+                        }
+                      }}
+                    >
+                      <img src={fMov.poster} alt={fMov.title} className="tv-modal-franchise-thumb" loading="lazy" />
+                      <div className="tv-modal-franchise-item-info">
+                        <span className="tv-modal-franchise-item-num">#{idx + 1} • {fMov.year || ''}</span>
+                        <span className="tv-modal-franchise-item-name">{fMov.title}</span>
+                        <span className="tv-modal-franchise-item-status" style={{ color: fMov.isLocal ? '#4ade80' : fMov.isDownloading ? '#60a5fa' : '#A8A59C' }}>
+                          {fMov.isLocal ? '✓ Salvo' : fMov.isDownloading ? `⬇ ${Math.round(fMov.downloadProgress || 0)}%` : 'Disponível'}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Seção de Séries: Temporadas e Episódios */}
           {isSeries && (

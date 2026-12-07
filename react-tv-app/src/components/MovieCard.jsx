@@ -63,6 +63,10 @@ function MovieCardComponent({ movie, isFocused, onSelect, onClick, onContextMenu
 
   const poster = autoPoster || movie.poster || movie.thumbnail || '';
   const title = movie.title || movie.name || 'Sem título';
+  const isFranchise = Boolean(movie.isFranchise || movie.type === 'franchise');
+  const totalCount = Number(movie.totalCount || movie.movies?.length || 0);
+  const localCount = Number(movie.localCount || 0);
+  const downloadingCount = Number(movie.downloadingCount || 0);
   const year = movie.year || (movie.releaseDate ? String(movie.releaseDate).slice(0, 4) : '');
   const rating = movie.imdbRating || movie.rating || null;
   const cardPath = String(movie.filePath || movie.videoPath || '').toLowerCase();
@@ -77,8 +81,8 @@ function MovieCardComponent({ movie, isFocused, onSelect, onClick, onContextMenu
     String(movie.id || '').startsWith('gdrive_')
   );
   const hasValidFilePath = Boolean(cardPath && (cardPath.includes(':\\') || cardPath.includes(':/') || cardPath.startsWith('\\\\')));
-  const isLocal = Boolean((movie.isLocal && (hasValidFilePath || isDrive)) || hasValidFilePath);
-  const isLocalDisk = isLocal && !isDrive;
+  const isLocal = !isFranchise && Boolean((movie.isLocal && (hasValidFilePath || isDrive)) || hasValidFilePath);
+  const isFranchiseComplete = isFranchise && totalCount > 0 && localCount >= totalCount;
 
   const saved = getSavedProgress(movie);
   const progress = (movie.progress !== undefined && movie.progress !== null) ? movie.progress : (saved?.progress || null);
@@ -112,7 +116,7 @@ function MovieCardComponent({ movie, isFocused, onSelect, onClick, onContextMenu
   return (
     <div
       ref={cardRef}
-      className={`tv-card ${isFocused ? 'focused' : ''}`}
+      className={`tv-card ${isFranchise ? 'tv-card-franchise' : ''} ${isFocused ? 'focused' : ''}`}
       onClick={handleClick}
       onContextMenu={(e) => {
         if (onContextMenu) {
@@ -152,7 +156,39 @@ function MovieCardComponent({ movie, isFocused, onSelect, onClick, onContextMenu
           </div>
         )}
 
-        {(movie.isSeries || movie.type === 'series') && (
+        {isFranchise && (
+          <div className="tv-card-badge-franchise tv-card-badge-franchise-pill">
+            <span className="material-icons" style={{ fontSize: '12px' }}>collections_bookmark</span>
+            <span>FRANQUIA • {totalCount} FILMES</span>
+          </div>
+        )}
+
+        {isFranchise && (isFranchiseComplete || localCount > 0 || downloadingCount > 0) && (
+          <div
+            className="tv-card-badge-franchise-status"
+            style={{
+              background: isFranchiseComplete
+                ? 'rgba(34, 197, 94, 0.94)'
+                : downloadingCount > 0
+                ? 'rgba(59, 130, 246, 0.94)'
+                : 'rgba(245, 158, 11, 0.94)',
+              color: isFranchiseComplete ? '#000' : '#FFF'
+            }}
+          >
+            <span className="material-icons" style={{ fontSize: '12px' }}>
+              {isFranchiseComplete ? 'check_circle' : downloadingCount > 0 ? 'downloading' : 'folder'}
+            </span>
+            <span>
+              {isFranchiseComplete
+                ? 'Completa no PC'
+                : downloadingCount > 0
+                ? `${downloadingCount} baixando`
+                : `${localCount}/${totalCount} salvos`}
+            </span>
+          </div>
+        )}
+
+        {(movie.isSeries || movie.type === 'series') && !isFranchise && (
           <div className="tv-card-badge-series">
             <span>SÉRIE</span>
           </div>
@@ -188,7 +224,9 @@ function MovieCardComponent({ movie, isFocused, onSelect, onClick, onContextMenu
       <div className="tv-card-info">
         <h4 className="tv-card-title">{title}</h4>
         <span className="tv-card-meta">
-          {remainingMin ? (
+          {isFranchise ? (
+            movie.subtitle || `${totalCount} filmes`
+          ) : remainingMin ? (
             <span className="tv-card-remaining">
               <span className="material-icons" style={{ fontSize: '12px' }}>schedule</span>
               <span>Restam {remainingMin} min</span>
@@ -211,6 +249,9 @@ export const MovieCard = memo(MovieCardComponent, (prevProps, nextProps) => {
     if (prevProps.movie?.progress !== nextProps.movie?.progress) return false;
     if (prevProps.movie?.poster !== nextProps.movie?.poster) return false;
     if (prevProps.movie?.title !== nextProps.movie?.title) return false;
+    if (prevProps.movie?.localCount !== nextProps.movie?.localCount) return false;
+    if (prevProps.movie?.downloadingCount !== nextProps.movie?.downloadingCount) return false;
+    if (prevProps.movie?.totalCount !== nextProps.movie?.totalCount) return false;
   }
   if (prevProps.onSelect !== nextProps.onSelect) return false;
   if (prevProps.onClick !== nextProps.onClick) return false;

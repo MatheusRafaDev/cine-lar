@@ -297,8 +297,20 @@ export function DownloadsView({
                         <span>{isDrive ? 'Google Drive' : 'Local PC'}</span>
                       </span>
                       {item.category && (
-                        <span className="tv-badge-pill" style={{ fontSize: '11px', textTransform: 'capitalize' }}>
-                          {item.category === 'series' ? 'Série' : 'Filme'}
+                        <span
+                          className="tv-badge-pill"
+                          style={{
+                            fontSize: '11px',
+                            ...(item.category === 'franchise'
+                              ? { background: 'rgba(217, 119, 87, 0.25)', color: '#fb923c', fontWeight: 700 }
+                              : {})
+                          }}
+                        >
+                          {item.category === 'series'
+                            ? 'Série'
+                            : item.category === 'franchise'
+                            ? (item.groupName ? `Franquia • ${item.groupName}` : 'Franquia')
+                            : 'Filme'}
                         </span>
                       )}
                     </div>

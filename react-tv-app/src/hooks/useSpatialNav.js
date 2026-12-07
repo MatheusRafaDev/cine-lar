@@ -167,6 +167,7 @@ export function useSpatialNav({
     home: { activeZone: 'hero', heroIndex: 0, rowIndex: 0, colIndex: 0 },
     movies: { activeZone: 'rows', rowIndex: 0, colIndex: 0 },
     series: { activeZone: 'rows', rowIndex: 0, colIndex: 0 },
+    franchises: { activeZone: 'rows', rowIndex: 0, colIndex: 0 },
     favorites: { activeZone: 'rows', rowIndex: 0, colIndex: 0 },
     local: { activeZone: 'rows', rowIndex: 0, colIndex: 0, localFilterIndex: 0 },
     downloads: { activeZone: 'rows', rowIndex: 0, colIndex: 0 },

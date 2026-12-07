@@ -3921,3 +3921,420 @@ body.electron-app .tv-modal-container {
   color: #FFFFFF;
 }
 
+/* ==========================================================================
+   FRANQUIAS COMPLETAS (CARDS, VIEW & MODAL)
+   ========================================================================== */
+.tv-card-franchise .tv-card-poster-wrap {
+  box-shadow:
+    0 -4px 0 -1px rgba(255, 255, 255, 0.16),
+    0 -8px 0 -2px rgba(255, 255, 255, 0.08),
+    0 10px 24px rgba(0, 0, 0, 0.55);
+}
+
+.tv-card-badge-franchise-pill {
+  max-width: calc(100% - 16px) !important;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  letter-spacing: 0.3px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+}
+
+.tv-card-badge-franchise-status {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 800;
+  padding: 3px 8px;
+  border-radius: 6px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
+}
+
+.tv-franchise-search-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  padding: 8px 14px;
+  min-width: 320px;
+  max-width: 440px;
+  flex: 1;
+}
+
+.tv-franchise-search-input {
+  flex: 1;
+  background: transparent;
+  color: #FFFFFF;
+  font-size: 14px;
+  font-weight: 500;
+  border: none;
+  outline: none;
+}
+
+.tv-franchise-search-input::placeholder {
+  color: var(--text-subtle);
+}
+
+.tv-franchise-cat-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.tv-franchise-cat-pill {
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, transform 0.15s ease;
+}
+
+.tv-franchise-cat-pill:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #FFFFFF;
+}
+
+.tv-franchise-cat-pill.active {
+  background: #E50914;
+  color: #FFFFFF;
+  box-shadow: 0 4px 14px rgba(229, 9, 20, 0.35);
+}
+
+/* Seção de Franquia dentro do MovieDetailsModal */
+.tv-modal-franchise-box {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 14px;
+  padding: 16px 18px;
+  margin-bottom: 22px;
+}
+
+.tv-modal-franchise-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.tv-modal-franchise-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tv-modal-franchise-title-row h3 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 800;
+  color: #FAF9F5;
+}
+
+.tv-modal-franchise-sub {
+  margin: 4px 0 0 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.tv-modal-franchise-strip {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.tv-modal-franchise-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: rgba(0, 0, 0, 0.38);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  padding: 8px 10px;
+  min-width: 210px;
+  max-width: 240px;
+  cursor: pointer;
+  text-align: left;
+  transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.tv-modal-franchise-item:hover {
+  background: rgba(255, 255, 255, 0.1);
+  transform: translateY(-1px);
+}
+
+.tv-modal-franchise-item.current {
+  border-color: #E50914;
+  background: rgba(229, 9, 20, 0.16);
+}
+
+.tv-modal-franchise-thumb {
+  width: 40px;
+  height: 58px;
+  object-fit: cover;
+  border-radius: 6px;
+  flex-shrink: 0;
+  background: #1a1a1a;
+}
+
+.tv-modal-franchise-item-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.tv-modal-franchise-item-num {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-subtle);
+}
+
+.tv-modal-franchise-item-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: #FAF9F5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tv-modal-franchise-item-status {
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* FranchiseModal */
+.tv-franchise-modal-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(217, 119, 87, 0.25);
+  color: #fdba74;
+  font-size: 11px;
+  font-weight: 800;
+  padding: 4px 10px;
+  border-radius: 999px;
+  letter-spacing: 0.4px;
+}
+
+.tv-franchise-related-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.tv-franchise-related-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(59, 130, 246, 0.16);
+  color: #93c5fd;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.15s ease;
+}
+
+.tv-franchise-related-pill:hover {
+  background: rgba(59, 130, 246, 0.3);
+  transform: translateY(-1px);
+}
+
+.tv-franchise-options-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px 24px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 14px;
+  padding: 14px 18px;
+  margin-bottom: 18px;
+}
+
+.tv-franchise-option-group {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.tv-franchise-option-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-subtle);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.tv-franchise-option-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tv-franchise-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 13px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.tv-franchise-pill-btn:hover {
+  background: rgba(255, 255, 255, 0.15);
+  color: #FFFFFF;
+}
+
+.tv-franchise-pill-btn.active {
+  background: #3B82F6;
+  color: #FFFFFF;
+}
+
+.tv-franchise-pill-btn.focused {
+  box-shadow: 0 0 0 2px #FFFFFF;
+  transform: scale(1.04);
+  color: #FFFFFF;
+}
+
+.tv-franchise-result-box {
+  background: rgba(34, 197, 94, 0.12);
+  border: 1px solid rgba(34, 197, 94, 0.35);
+  border-radius: 12px;
+  padding: 12px 16px;
+  margin-bottom: 16px;
+}
+
+.tv-franchise-movies-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.tv-franchise-movie-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tv-franchise-movie-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.15s ease;
+}
+
+.tv-franchise-movie-row:hover {
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.tv-franchise-movie-row.focused {
+  background: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 0 0 2px #FFFFFF;
+}
+
+.tv-franchise-movie-row.is-local {
+  background: rgba(34, 197, 94, 0.07);
+}
+
+.tv-franchise-check-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 4px;
+  border-radius: 6px;
+}
+
+.tv-franchise-check-btn.checked {
+  color: #4ade80;
+}
+
+.tv-franchise-check-btn.focused {
+  box-shadow: 0 0 0 2px #FFFFFF;
+}
+
+.tv-franchise-order-num {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--text-subtle);
+  min-width: 28px;
+  text-align: center;
+}
+
+.tv-franchise-movie-thumb {
+  width: 42px;
+  height: 62px;
+  object-fit: cover;
+  border-radius: 6px;
+  flex-shrink: 0;
+  background: #1a1a1a;
+}
+
+.tv-franchise-movie-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.tv-franchise-movie-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: #FAF9F5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tv-franchise-movie-sub {
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.tv-franchise-open-movie-btn {
+  padding: 8px 14px !important;
+  font-size: 12.5px !important;
+  height: auto !important;
+  flex-shrink: 0;
+}
+
+.tv-franchise-open-movie-btn.focused {
+  box-shadow: 0 0 0 2px #FFFFFF;
+  background: rgba(255, 255, 255, 0.2) !important;
+}
+
+

@@ -11,7 +11,22 @@ export const KNOWN_FRANCHISES = [
     { id: 'shrek', name: 'Shrek', icon: 'eco', regex: /\b(shrek|gato[\s\-\.]*de[\s\-\.]*botas|puss[\s\-\.]*in[\s\-\.]*boots)\b/i },
     { id: 'resident-evil', name: 'Resident Evil', icon: 'warning', regex: /resident[\s\-\.]*evil/i },
     { id: 'patrulha-canina', name: 'Patrulha Canina', icon: 'pets', regex: /(patrulha[\s\-\.]*canina|paw[\s\-\.]*patrol)/i },
-    { id: 'vingadores-marvel', name: 'Universo Marvel (MCU)', icon: 'shield', regex: /(vingadores|avengers|iron[\s\-\.]*man|homem[\s\-\.]*de[\s\-\.]*ferro|capit[ãa]o[\s\-\.]*am[ée]rica|captain[\s\-\.]*america|thor|pantera[\s\-\.]*negra|black[\s\-\.]*panther|doutor[\s\-\.]*estranho|doctor[\s\-\.]*strange)/i },
+    { id: 'homem-de-ferro', name: 'Homem de Ferro', icon: 'shield', regex: /(homem[\s\-\.]*de[\s\-\.]*ferro|iron[\s\-\.]*man)/i },
+    { id: 'os-vingadores', name: 'Os Vingadores', icon: 'shield', regex: /(vingadores|avengers)/i },
+    { id: 'capitao-america', name: 'Capitão América', icon: 'shield', regex: /(capit[ãa]o[\s\-\.]*am[ée]rica|captain[\s\-\.]*america)/i },
+    { id: 'thor', name: 'Thor', icon: 'flash_on', regex: /\bthor\b/i },
+    { id: 'pantera-negra', name: 'Pantera Negra', icon: 'shield', regex: /(pantera[\s\-\.]*negra|black[\s\-\.]*panther)/i },
+    { id: 'doutor-estranho', name: 'Doutor Estranho', icon: 'auto_awesome', regex: /(doutor[\s\-\.]*estranho|doctor[\s\-\.]*strange)/i },
+    { id: 'homem-formiga', name: 'Homem-Formiga', icon: 'shield', regex: /(homem[\s\-\.]*formiga|ant[\s\-\.]*man)/i },
+    { id: 'x-men', name: 'X-Men & Logan', icon: 'bolt', regex: /\b(x[\s\-]?men|logan)\b/i },
+    { id: 'vingadores-marvel', name: 'Universo Marvel (MCU)', icon: 'shield', regex: /(universo[\s\-\.]*marvel|capit[ãa][\s\-\.]*marvel|captain[\s\-\.]*marvel|vi[úu]va[\s\-\.]*negra|black[\s\-\.]*widow|shang[\s\-\.]*chi|eternos|eternals|incr[íi]vel[\s\-\.]*hulk|incredible[\s\-\.]*hulk)/i },
+    { id: '007', name: '007: James Bond', icon: 'local_police', regex: /(\b007\b|james[\s\-\.]*bond|cassino[\s\-\.]*royale|casino[\s\-\.]*royale|skyfall|spectre|quantum[\s\-\.]*of[\s\-\.]*solace|sem[\s\-\.]*tempo[\s\-\.]*para[\s\-\.]*morrer)/i },
+    { id: 'rocky-creed', name: 'Rocky & Creed', icon: 'sports_mma', regex: /\b(rocky|creed)\b/i },
+    { id: 'exterminador', name: 'O Exterminador do Futuro', icon: 'precision_manufacturing', regex: /(exterminador[\s\-\.]*do[\s\-\.]*futuro|terminator)/i },
+    { id: 'de-volta-para-o-futuro', name: 'De Volta para o Futuro', icon: 'schedule', regex: /(de[\s\-\.]*volta[\s\-\.]*para[\s\-\.]*o[\s\-\.]*futuro|back[\s\-\.]*to[\s\-\.]*the[\s\-\.]*future)/i },
+    { id: 'sonic', name: 'Sonic: O Filme', icon: 'bolt', regex: /\bsonic\b/i },
+    { id: 'crepusculo', name: 'A Saga Crepúsculo', icon: 'nights_stay', regex: /(crep[úu]sculo|twilight|lua[\s\-\.]*nova|amanhecer)/i },
+    { id: 'panico', name: 'Pânico', icon: 'warning', regex: /(\bp[âa]nico\b|\bscream\b)/i },
     { id: 'harry-potter', name: 'Harry Potter', icon: 'bolt', regex: /(harry[\s\-\.]*potter|animais[\s\-\.]*fant[áa]sticos|fantastic[\s\-\.]*beasts)/i },
     { id: 'senhor-dos-aneis', name: 'O Senhor dos Anéis', icon: 'filter_vintage', regex: /(senhor[\s\-\.]*dos[\s\-\.]*an[ée]is|lord[\s\-\.]*of[\s\-\.]*the[\s\-\.]*rings|hobbit)/i },
     { id: 'star-wars', name: 'Star Wars', icon: 'flare', regex: /star[\s\-\.]*wars/i },
@@ -129,7 +144,12 @@ export function getOrganizedDownloadPath(baseSavePath = path.join('D:\\filmes', 
         };
     }
 
-    const franchise = detectFranchise(raw);
+    const explicitFranchiseName = options.franchiseName
+        ? String(options.franchiseName).replace(/[\\/:*?"<>|]/g, '').trim()
+        : '';
+    const franchise = explicitFranchiseName
+        ? { name: explicitFranchiseName, icon: options.franchiseIcon || detectFranchise(explicitFranchiseName)?.icon || 'collections_bookmark' }
+        : detectFranchise(raw);
     if (franchise) {
         const cleanMovieName = (title || filename)
             .replace(/[\\/:*?"<>|]/g, '')

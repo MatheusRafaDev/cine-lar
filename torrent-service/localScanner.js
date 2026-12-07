@@ -506,7 +506,18 @@ export async function getLocalLibrary(savePath = 'D:\\filmes', force = false, do
         const ext = path.extname(videoFile).replace('.', '').toUpperCase();
 
         const fullRaw = `${cleanName} ${rawName} ${folderName}`;
-        const franchise = detectFranchise(fullRaw);
+        // Se o vídeo estiver dentro de ...\Franquias\<Nome da Franquia>\<Filme>\..., preserva o nome exato da pasta da franquia
+        let folderFranchise = null;
+        try {
+            const pathSegments = path.resolve(videoFile).split(path.sep);
+            const franqIdx = pathSegments.findIndex(seg => seg.toLowerCase() === 'franquias');
+            if (franqIdx !== -1 && pathSegments[franqIdx + 1] && pathSegments[franqIdx + 1] !== path.basename(videoFile)) {
+                const fName = pathSegments[franqIdx + 1].trim();
+                const detected = detectFranchise(fName);
+                folderFranchise = { name: fName, icon: detected?.icon || 'collections_bookmark' };
+            }
+        } catch (_) {}
+        const franchise = folderFranchise || detectFranchise(fullRaw);
         const seriesInfo = detectSeries(fullRaw);
 
         const vidDuration = Math.round(getVideoDuration(videoFile));
