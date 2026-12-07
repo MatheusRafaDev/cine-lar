@@ -4,6 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const http = require('http');
 const { spawn } = require('child_process');
+const { resolveSyncRepoDir, hasPlayableLiveBuild, getRepoInfo, syncWithGit } = require('./gitUpdater');
 
 const PORT = Number(process.env.PORT || 8085);
 const SERVER_LOCAL_URL = `http://127.0.0.1:${PORT}`;
@@ -24,11 +25,23 @@ let backendOwned = false;
 let isQuitting = false;
 let trayBalloonShown = false;
 let latestServerStatus = null;
+let gitSyncInFlight = null;
+let gitPeriodicTimer = null;
+let latestGitStatus = {
+  state: 'idle',
+  shortSha: '',
+  branch: 'main',
+  message: 'Verificação automática ativada',
+  repoDir: '',
+  checkedAt: null
+};
 
 const SETTINGS_PATH = path.join(app.getPath('userData'), 'desktop-settings.json');
 const DEFAULT_SETTINGS = {
   minimizeToTray: true,
   openAtLogin: false,
+  autoUpdateGit: true,
+  gitRepoPath: '',
   windowBounds: { width: 1360, height: 840 }
 };
 
@@ -75,20 +88,129 @@ function getAssetPath(fileName) {
 }
 
 function getBackendPaths() {
+  const userDataDir = app.getPath('userData');
+  const liveRepoDir = resolveSyncRepoDir(desktopSettings.gitRepoPath, userDataDir);
+  const live = hasPlayableLiveBuild(liveRepoDir);
+
   if (app.isPackaged) {
+    const bundledBackendEntry = path.join(process.resourcesPath, 'torrent-service', 'server.js');
+    const bundledBackendCwd = path.join(process.resourcesPath, 'torrent-service');
+    const bundledWebDist = path.join(process.resourcesPath, 'web-dist');
+
     return {
-      serverEntry: path.join(process.resourcesPath, 'torrent-service', 'server.js'),
-      serverCwd: path.join(process.resourcesPath, 'torrent-service'),
-      webDistDir: path.join(process.resourcesPath, 'web-dist'),
-      dataDir: path.join(app.getPath('userData'), 'data')
+      serverEntry: live.hasBackend ? path.join(liveRepoDir, 'torrent-service', 'server.js') : bundledBackendEntry,
+      serverCwd: live.hasBackend ? path.join(liveRepoDir, 'torrent-service') : bundledBackendCwd,
+      webDistDir: live.hasFrontend ? path.join(liveRepoDir, 'react-tv-app', 'dist') : bundledWebDist,
+      dataDir: path.join(userDataDir, 'data'),
+      usingLiveGit: Boolean(live.hasBackend || live.hasFrontend),
+      liveRepoDir
     };
   }
+
   return {
     serverEntry: path.resolve(__dirname, '..', 'torrent-service', 'server.js'),
     serverCwd: path.resolve(__dirname, '..', 'torrent-service'),
     webDistDir: path.resolve(__dirname, '..', 'react-tv-app', 'dist'),
-    dataDir: path.resolve(__dirname, '..', 'torrent-service')
+    dataDir: path.resolve(__dirname, '..', 'torrent-service'),
+    usingLiveGit: true,
+    liveRepoDir: liveRepoDir || path.resolve(__dirname, '..')
   };
+}
+
+function broadcastGitStatus(status) {
+  latestGitStatus = { ...latestGitStatus, ...status };
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('git:status', latestGitStatus);
+  }
+  updateTrayMenu();
+}
+
+async function runGitSync({ duringBoot = false, interactive = false, allowCloneFallback = false } = {}) {
+  if (gitSyncInFlight) return gitSyncInFlight;
+
+  gitSyncInFlight = (async () => {
+    try {
+      const userDataDir = app.getPath('userData');
+      broadcastGitStatus({ state: 'checking', message: 'Verificando atualizações no Git...' });
+
+      const result = await syncWithGit({
+        preferredRepoDir: desktopSettings.gitRepoPath,
+        appUserDataDir: userDataDir,
+        allowCloneFallback,
+        fetchTimeoutMs: duringBoot ? 5500 : 12000,
+        onProgress: (msg) => {
+          if (duringBoot) updateSplashStatus(msg);
+          broadcastGitStatus({ state: 'syncing', message: msg });
+        }
+      });
+
+      if (result.repoDir && !desktopSettings.gitRepoPath) {
+        desktopSettings = { ...desktopSettings, gitRepoPath: result.repoDir };
+        saveSettings(desktopSettings);
+      }
+
+      broadcastGitStatus(result);
+
+      if (result.updated && !duringBoot) {
+        if (result.needsBackendRestart) {
+          await stopOwnedBackend();
+          await ensureBackendRunning();
+        }
+        if ((result.needsFrontendReload || result.needsBackendRestart) && mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.reloadIgnoringCache();
+        }
+        try {
+          if (Notification.isSupported()) {
+            new Notification({
+              title: 'Cine Lar atualizado via Git!',
+              body: result.message || 'Nova versão aplicada automaticamente.',
+              icon: getAssetPath('icon.png')
+            }).show();
+          }
+        } catch (_) {}
+      } else if (interactive && result.electronShellChanged) {
+        try {
+          if (Notification.isSupported()) {
+            new Notification({
+              title: 'Atualização do Electron baixada',
+              body: 'Alterações no shell desktop foram baixadas no repositório Git.',
+              icon: getAssetPath('icon.png')
+            }).show();
+          }
+        } catch (_) {}
+      }
+
+      return result;
+    } catch (err) {
+      const errStatus = {
+        state: 'error',
+        updated: false,
+        checkedAt: new Date().toISOString(),
+        message: err?.message || 'Erro ao sincronizar com o Git.'
+      };
+      broadcastGitStatus(errStatus);
+      return errStatus;
+    } finally {
+      gitSyncInFlight = null;
+    }
+  })();
+
+  return gitSyncInFlight;
+}
+
+function setupPeriodicGitSync() {
+  if (gitPeriodicTimer) {
+    clearInterval(gitPeriodicTimer);
+    gitPeriodicTimer = null;
+  }
+  if (!desktopSettings.autoUpdateGit) return;
+
+  // Verifica novas atualizacoes no GitHub a cada 30 minutos em segundo plano
+  gitPeriodicTimer = setInterval(() => {
+    if (!isQuitting && desktopSettings.autoUpdateGit) {
+      runGitSync({ duringBoot: false, interactive: false }).catch(() => {});
+    }
+  }, 30 * 60 * 1000);
 }
 
 function probeServerStatus(timeoutMs = 1200) {
@@ -368,12 +490,16 @@ function updateTrayMenu() {
   if (!tray || tray.isDestroyed()) return;
   const localIp = latestServerStatus?.localIp || getLocalIpAddress();
   const tvUrl = `http://${localIp}:${PORT}`;
+  const gitLabel = latestGitStatus.shortSha
+    ? `Git: ${latestGitStatus.branch || 'main'} @ ${latestGitStatus.shortSha}`
+    : 'Git: versão embarcada';
 
   tray.setToolTip(`Cine Lar Desktop — Smart TV: ${tvUrl}`);
 
   const menu = Menu.buildFromTemplate([
     { label: `Cine Lar Desktop v${APP_VERSION}`, enabled: false },
     { label: `TV / Rede: ${tvUrl}`, enabled: false },
+    { label: gitLabel, enabled: false },
     { type: 'separator' },
     { label: 'Abrir Cine Lar', click: () => showMainWindow() },
     { label: 'Abrir no Navegador', click: () => shell.openExternal(SERVER_LOCAL_URL) },
@@ -389,6 +515,22 @@ function updateTrayMenu() {
       }
     },
     { type: 'separator' },
+    {
+      label: 'Verificar Atualizações (Git)',
+      click: () => {
+        runGitSync({ duringBoot: false, interactive: true, allowCloneFallback: true }).catch(() => {});
+      }
+    },
+    {
+      label: 'Atualizar automaticamente via Git',
+      type: 'checkbox',
+      checked: Boolean(desktopSettings.autoUpdateGit),
+      click: (item) => {
+        desktopSettings = { ...desktopSettings, autoUpdateGit: item.checked };
+        saveSettings(desktopSettings);
+        setupPeriodicGitSync();
+      }
+    },
     {
       label: 'Minimizar para bandeja ao fechar',
       type: 'checkbox',
@@ -428,6 +570,7 @@ function updateTrayMenu() {
       label: 'Sair do Cine Lar',
       click: async () => {
         isQuitting = true;
+        if (gitPeriodicTimer) clearInterval(gitPeriodicTimer);
         await stopOwnedBackend();
         app.quit();
       }
@@ -466,13 +609,16 @@ function registerIpcHandlers() {
 
   ipcMain.handle('app:info', async () => {
     const status = await probeServerStatus(700);
+    const paths = getBackendPaths();
     return {
       version: APP_VERSION,
       localIp: status?.localIp || getLocalIpAddress(),
       port: status?.port || PORT,
       savePath: status?.savePath || 'D:\\Filmes',
       drivePath: status?.drivePath || 'G:\\Meu Drive\\cinelar',
-      serverUrl: SERVER_LOCAL_URL
+      serverUrl: SERVER_LOCAL_URL,
+      usingLiveGit: paths.usingLiveGit,
+      gitRepoDir: paths.liveRepoDir || ''
     };
   });
 
@@ -482,9 +628,12 @@ function registerIpcHandlers() {
     desktopSettings = {
       ...desktopSettings,
       minimizeToTray: next?.minimizeToTray !== undefined ? Boolean(next.minimizeToTray) : desktopSettings.minimizeToTray,
-      openAtLogin: next?.openAtLogin !== undefined ? Boolean(next.openAtLogin) : desktopSettings.openAtLogin
+      openAtLogin: next?.openAtLogin !== undefined ? Boolean(next.openAtLogin) : desktopSettings.openAtLogin,
+      autoUpdateGit: next?.autoUpdateGit !== undefined ? Boolean(next.autoUpdateGit) : desktopSettings.autoUpdateGit,
+      gitRepoPath: typeof next?.gitRepoPath === 'string' ? next.gitRepoPath.trim() : desktopSettings.gitRepoPath
     };
     saveSettings(desktopSettings);
+    setupPeriodicGitSync();
     try {
       if (app.isPackaged) {
         app.setLoginItemSettings({ openAtLogin: desktopSettings.openAtLogin });
@@ -492,6 +641,21 @@ function registerIpcHandlers() {
     } catch (_) {}
     updateTrayMenu();
     return desktopSettings;
+  });
+
+  ipcMain.handle('git:getStatus', async () => {
+    if (latestGitStatus.state === 'idle') {
+      const repoDir = resolveSyncRepoDir(desktopSettings.gitRepoPath, app.getPath('userData'));
+      if (repoDir) {
+        const info = await getRepoInfo(repoDir);
+        latestGitStatus = { ...latestGitStatus, ...info, state: info.dirty ? 'dirty' : 'up-to-date' };
+      }
+    }
+    return latestGitStatus;
+  });
+
+  ipcMain.handle('git:syncNow', async () => {
+    return await runGitSync({ duringBoot: false, interactive: true, allowCloneFallback: true });
   });
 
   ipcMain.handle('app:openPath', async (_event, targetPath) => {
@@ -529,6 +693,7 @@ app.on('second-instance', () => {
 });
 
 app.on('before-quit', async (event) => {
+  if (gitPeriodicTimer) clearInterval(gitPeriodicTimer);
   if (!isQuitting && backendOwned && backendProc) {
     event.preventDefault();
     isQuitting = true;
@@ -550,7 +715,19 @@ app.whenReady().then(async () => {
   registerIpcHandlers();
   createSplashWindow();
   createTray();
+
+  if (desktopSettings.autoUpdateGit) {
+    await runGitSync({ duringBoot: true, interactive: false, allowCloneFallback: false });
+  } else {
+    const repoDir = resolveSyncRepoDir(desktopSettings.gitRepoPath, app.getPath('userData'));
+    if (repoDir) {
+      const info = await getRepoInfo(repoDir);
+      latestGitStatus = { ...latestGitStatus, ...info, state: info.dirty ? 'dirty' : 'up-to-date' };
+    }
+  }
+
   const serverOnline = await ensureBackendRunning();
   updateTrayMenu();
   createMainWindow(serverOnline);
+  setupPeriodicGitSync();
 });

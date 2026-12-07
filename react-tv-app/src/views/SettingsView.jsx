@@ -45,8 +45,10 @@ export function SettingsView({
   const [isTestingConnection, setIsTestingConnection] = useState(false);
   const [isRescanning, setIsRescanning] = useState(false);
   const isElectron = typeof window !== 'undefined' && Boolean(window.electronAPI?.isElectron);
-  const [desktopSettings, setDesktopSettings] = useState({ minimizeToTray: true, openAtLogin: false });
+  const [desktopSettings, setDesktopSettings] = useState({ minimizeToTray: true, openAtLogin: false, autoUpdateGit: true });
   const [appInfo, setAppInfo] = useState(null);
+  const [gitStatus, setGitStatus] = useState(null);
+  const [isSyncingGit, setIsSyncingGit] = useState(false);
 
   const categoryRefs = useRef([]);
   const actionRefs = useRef([]);
@@ -73,6 +75,14 @@ export function SettingsView({
     if (isElectron) {
       window.electronAPI?.getSettings?.().then(s => { if (s) setDesktopSettings(s); }).catch(() => {});
       window.electronAPI?.getAppInfo?.().then(info => { if (info) setAppInfo(info); }).catch(() => {});
+      window.electronAPI?.getGitStatus?.().then(gs => { if (gs) setGitStatus(gs); }).catch(() => {});
+      const unsub = window.electronAPI?.onGitStatus?.((gs) => {
+        if (gs) {
+          setGitStatus(gs);
+          setIsSyncingGit(gs.state === 'checking' || gs.state === 'syncing');
+        }
+      });
+      return () => { if (typeof unsub === 'function') unsub(); };
     }
   }, [serverStatus, isElectron]);
 
@@ -91,6 +101,23 @@ export function SettingsView({
       if (saved) setDesktopSettings(saved);
       showToast('Preferência desktop atualizada!');
     } catch (_) {}
+  };
+
+  const handleSyncGitNow = async () => {
+    if (!isElectron || !window.electronAPI?.syncGitNow || isSyncingGit) return;
+    setIsSyncingGit(true);
+    showToast('Verificando atualizações no GitHub...');
+    try {
+      const res = await window.electronAPI.syncGitNow();
+      if (res) {
+        setGitStatus(res);
+        showToast(res.message || 'Sincronização com o Git concluída!');
+      }
+    } catch (err) {
+      showToast(`Erro na sincronização Git: ${err.message}`);
+    } finally {
+      setIsSyncingGit(false);
+    }
   };
 
   const handleTestConnection = async () => {
@@ -498,29 +525,61 @@ export function SettingsView({
                   </div>
 
                   {isElectron && (
-                    <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', paddingTop: '8px', borderTop: '1px solid rgba(255,255,255,0.08)' }}>
-                      <button
-                        type="button"
-                        className="tv-btn tv-btn-secondary"
-                        onClick={() => handleToggleDesktopSetting('minimizeToTray')}
-                        style={{ padding: '8px 16px', borderRadius: '10px', fontWeight: 600, height: '40px', fontSize: '13px', background: desktopSettings.minimizeToTray ? 'rgba(34, 197, 94, 0.2)' : 'rgba(255,255,255,0.08)' }}
-                      >
-                        <span className="material-icons" style={{ fontSize: '18px', color: desktopSettings.minimizeToTray ? '#4ade80' : '#94a3b8' }}>
-                          {desktopSettings.minimizeToTray ? 'check_box' : 'check_box_outline_blank'}
-                        </span>
-                        <span>Minimizar para bandeja ao fechar</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="tv-btn tv-btn-secondary"
-                        onClick={() => handleToggleDesktopSetting('openAtLogin')}
-                        style={{ padding: '8px 16px', borderRadius: '10px', fontWeight: 600, height: '40px', fontSize: '13px', background: desktopSettings.openAtLogin ? 'rgba(34, 197, 94, 0.2)' : 'rgba(255,255,255,0.08)' }}
-                      >
-                        <span className="material-icons" style={{ fontSize: '18px', color: desktopSettings.openAtLogin ? '#4ade80' : '#94a3b8' }}>
-                          {desktopSettings.openAtLogin ? 'check_box' : 'check_box_outline_blank'}
-                        </span>
-                        <span>Iniciar com o Windows</span>
-                      </button>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', paddingTop: '10px', borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+                      <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="tv-btn tv-btn-secondary"
+                          onClick={() => handleToggleDesktopSetting('minimizeToTray')}
+                          style={{ padding: '8px 16px', borderRadius: '10px', fontWeight: 600, height: '40px', fontSize: '13px', background: desktopSettings.minimizeToTray ? 'rgba(34, 197, 94, 0.2)' : 'rgba(255,255,255,0.08)' }}
+                        >
+                          <span className="material-icons" style={{ fontSize: '18px', color: desktopSettings.minimizeToTray ? '#4ade80' : '#94a3b8' }}>
+                            {desktopSettings.minimizeToTray ? 'check_box' : 'check_box_outline_blank'}
+                          </span>
+                          <span>Minimizar para bandeja ao fechar</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="tv-btn tv-btn-secondary"
+                          onClick={() => handleToggleDesktopSetting('openAtLogin')}
+                          style={{ padding: '8px 16px', borderRadius: '10px', fontWeight: 600, height: '40px', fontSize: '13px', background: desktopSettings.openAtLogin ? 'rgba(34, 197, 94, 0.2)' : 'rgba(255,255,255,0.08)' }}
+                        >
+                          <span className="material-icons" style={{ fontSize: '18px', color: desktopSettings.openAtLogin ? '#4ade80' : '#94a3b8' }}>
+                            {desktopSettings.openAtLogin ? 'check_box' : 'check_box_outline_blank'}
+                          </span>
+                          <span>Iniciar com o Windows</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="tv-btn tv-btn-secondary"
+                          onClick={() => handleToggleDesktopSetting('autoUpdateGit')}
+                          style={{ padding: '8px 16px', borderRadius: '10px', fontWeight: 600, height: '40px', fontSize: '13px', background: desktopSettings.autoUpdateGit !== false ? 'rgba(34, 197, 94, 0.2)' : 'rgba(255,255,255,0.08)' }}
+                        >
+                          <span className="material-icons" style={{ fontSize: '18px', color: desktopSettings.autoUpdateGit !== false ? '#4ade80' : '#94a3b8' }}>
+                            {desktopSettings.autoUpdateGit !== false ? 'check_box' : 'check_box_outline_blank'}
+                          </span>
+                          <span>Atualizar automaticamente via Git</span>
+                        </button>
+                      </div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap', background: 'rgba(0,0,0,0.28)', padding: '12px 14px', borderRadius: '10px' }}>
+                        <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>
+                          <div style={{ color: '#fff', fontWeight: 700, marginBottom: '2px' }}>
+                            Sincronização GitHub ({gitStatus?.branch || 'main'}{gitStatus?.shortSha ? ` @ ${gitStatus.shortSha}` : ''})
+                          </div>
+                          <div>{gitStatus?.message || 'Repositório pronto para atualizações automáticas.'}</div>
+                        </div>
+                        <button
+                          type="button"
+                          className="tv-btn tv-btn-primary"
+                          onClick={handleSyncGitNow}
+                          disabled={isSyncingGit}
+                          style={{ padding: '8px 16px', borderRadius: '10px', fontWeight: 700, height: '38px', fontSize: '12.5px' }}
+                        >
+                          <span className={`material-icons ${isSyncingGit ? 'tv-server-state-icon-checking' : ''}`} style={{ fontSize: '16px' }}>sync</span>
+                          <span>{isSyncingGit ? 'Sincronizando...' : 'Atualizar via Git Agora'}</span>
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>

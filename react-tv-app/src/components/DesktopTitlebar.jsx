@@ -5,6 +5,8 @@ function DesktopTitlebarComponent({ serverStatus = 'checking', savePath = 'D:\\F
   const [isMaximized, setIsMaximized] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [appInfo, setAppInfo] = useState(null);
+  const [gitStatus, setGitStatus] = useState(null);
+  const [isSyncingGit, setIsSyncingGit] = useState(false);
 
   useEffect(() => {
     if (!api?.isElectron) return;
@@ -12,9 +14,16 @@ function DesktopTitlebarComponent({ serverStatus = 'checking', savePath = 'D:\\F
 
     api.isMaximized?.().then(val => setIsMaximized(Boolean(val))).catch(() => {});
     api.getAppInfo?.().then(info => { if (info) setAppInfo(info); }).catch(() => {});
+    api.getGitStatus?.().then(st => { if (st) setGitStatus(st); }).catch(() => {});
 
     const unsubMax = api.onMaximizeChange?.((maximized) => {
       setIsMaximized(Boolean(maximized));
+    });
+    const unsubGit = api.onGitStatus?.((status) => {
+      if (status) {
+        setGitStatus(status);
+        setIsSyncingGit(status.state === 'checking' || status.state === 'syncing');
+      }
     });
 
     const handleFs = () => {
@@ -26,6 +35,7 @@ function DesktopTitlebarComponent({ serverStatus = 'checking', savePath = 'D:\\F
       document.body.classList.remove('electron-app');
       document.removeEventListener('fullscreenchange', handleFs);
       if (typeof unsubMax === 'function') unsubMax();
+      if (typeof unsubGit === 'function') unsubGit();
     };
   }, [api]);
 
@@ -38,6 +48,31 @@ function DesktopTitlebarComponent({ serverStatus = 'checking', savePath = 'D:\\F
     api.copyText?.(tvUrl);
     onNotify?.(`Link para Smart TV copiado: ${tvUrl}`);
   };
+
+  const handleSyncGit = async () => {
+    if (isSyncingGit || !api.syncGitNow) return;
+    setIsSyncingGit(true);
+    onNotify?.('Verificando atualizações no GitHub...');
+    try {
+      const res = await api.syncGitNow();
+      if (res) {
+        setGitStatus(res);
+        onNotify?.(res.message || 'Sincronização com o Git concluída!');
+      }
+    } catch (_) {
+      onNotify?.('Falha ao verificar atualizações no Git.');
+    } finally {
+      setIsSyncingGit(false);
+    }
+  };
+
+  const gitDotState = isSyncingGit
+    ? 'checking'
+    : (gitStatus?.state === 'up-to-date' || gitStatus?.state === 'updated')
+    ? 'online'
+    : gitStatus?.state === 'offline' || gitStatus?.state === 'pull-failed' || gitStatus?.state === 'error'
+    ? 'offline'
+    : 'checking';
 
   return (
     <div className="cl-titlebar" role="banner" aria-label="Barra da janela Cine Lar">
@@ -58,6 +93,28 @@ function DesktopTitlebarComponent({ serverStatus = 'checking', savePath = 'D:\\F
             <span className={`cl-titlebar-dot ${serverStatus}`} />
             <span>TV: {tvUrl}</span>
             <span className="material-icons" style={{ fontSize: '12px', opacity: 0.75 }}>content_copy</span>
+          </button>
+        )}
+
+        {api.syncGitNow && (
+          <button
+            type="button"
+            className="cl-titlebar-network-chip"
+            onClick={handleSyncGit}
+            disabled={isSyncingGit}
+            title={gitStatus?.message || 'Sincronizar com GitHub agora'}
+          >
+            <span className={`cl-titlebar-dot ${gitDotState}`} />
+            <span>
+              {isSyncingGit
+                ? 'Sincronizando Git...'
+                : gitStatus?.shortSha
+                ? `Git: ${gitStatus.shortSha}`
+                : 'Sincronizar Git'}
+            </span>
+            <span className={`material-icons ${isSyncingGit ? 'tv-server-state-icon-checking' : ''}`} style={{ fontSize: '12px', opacity: 0.8 }}>
+              sync
+            </span>
           </button>
         )}
       </div>
