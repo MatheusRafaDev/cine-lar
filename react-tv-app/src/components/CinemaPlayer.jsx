@@ -50,6 +50,8 @@ export function CinemaPlayer({
   const durationRef = useRef(Number(initialDuration) || 0);
   const serverDurationRef = useRef(Number(initialDuration) || 0);
   const streamOffsetRef = useRef(0);
+  const streamModeRef = useRef('direct'); // 'direct' | 'remux'
+  const isBufferingRef = useRef(true);
   const [bufferedPercent, setBufferedPercent] = useState(0);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [focusZone, setFocusZone] = useState('timeline'); // 'timeline' | 'buttons' | 'top'
@@ -57,6 +59,7 @@ export function CinemaPlayer({
   const [osd, setOsd] = useState({ icon: '', text: '', visible: false });
   const [streamStats, setStreamStats] = useState(null);
   const [isBuffering, setIsBuffering] = useState(true);
+  isBufferingRef.current = isBuffering;
   const [hasError, setHasError] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [errorActionIndex, setErrorActionIndex] = useState(0);
@@ -122,6 +125,12 @@ export function CinemaPlayer({
   const fullStreamUrl = safeStreamUrl.startsWith('http')
     ? safeStreamUrl
     : (safeStreamUrl ? `${getServerUrl()}${safeStreamUrl.startsWith('/') ? safeStreamUrl : `/${safeStreamUrl}`}` : '');
+  const isExternalCloudStream = Boolean(
+    fullStreamUrl &&
+    (fullStreamUrl.includes('drive.google.com') ||
+      fullStreamUrl.includes('drive.usercontent.google.com') ||
+      (!fullStreamUrl.includes('/api/local/stream') && !fullStreamUrl.includes('/api/stream/')))
+  );
 
   const showOsd = useCallback((icon, text, holdMs = 1200) => {
     setOsd({ icon, text, visible: true });
@@ -164,8 +173,7 @@ export function CinemaPlayer({
     scrubTargetRef.current = null;
 
     // Se for stream externo da nuvem (Google Drive / HTTPS direto), usa seek nativo via Range requests
-    const isCloudStream = fullStreamUrl.includes('drive.google.com') || fullStreamUrl.includes('drive.usercontent.google.com') || (!fullStreamUrl.includes('/api/local/stream') && !fullStreamUrl.includes('/api/stream/'));
-    if (isCloudStream) {
+    if (isExternalCloudStream || streamModeRef.current !== 'remux') {
       if (video.src !== fullStreamUrl) {
         video.src = fullStreamUrl;
         video.load();
@@ -190,19 +198,16 @@ export function CinemaPlayer({
       setIsPlaying(true);
       setIsBuffering(false);
     }).catch(() => {});
-  }, [fullStreamUrl]);
+  }, [fullStreamUrl, isExternalCloudStream]);
 
   // Verifica se o elemento <video> consegue fazer seek nativo sem recarregar com startTime no FFmpeg
   const canSeekNativelyTo = useCallback((targetSec) => {
     const video = videoRef.current;
     if (!video) return false;
-    const isCloudStream = fullStreamUrl.includes('drive.google.com') || fullStreamUrl.includes('drive.usercontent.google.com') || (!fullStreamUrl.includes('/api/local/stream') && !fullStreamUrl.includes('/api/stream/'));
-    if (isCloudStream) {
+    if (isExternalCloudStream) {
       return true;
     }
-    if (streamOffsetRef.current > 0) return false;
-    const fPath = (filePath || videoPath || fullStreamUrl || '').toLowerCase();
-    if (fPath.includes('.mkv') || fPath.includes('.avi') || fPath.includes('transcode=1')) {
+    if (streamModeRef.current === 'remux' || streamOffsetRef.current > 0) {
       return false;
     }
     if (!video.duration || !isFinite(video.duration)) return false;
@@ -210,8 +215,8 @@ export function CinemaPlayer({
       const seekEnd = video.seekable.end(video.seekable.length - 1);
       if (targetSec <= seekEnd - 1) return true;
     }
-    return false;
-  }, [filePath, videoPath, fullStreamUrl]);
+    return targetSec <= Math.max(0, video.duration - 1);
+  }, [isExternalCloudStream]);
 
   // Executa o salto definitivo para o segundo escolhido
   const commitSeek = useCallback((targetSec) => {
@@ -744,10 +749,16 @@ export function CinemaPlayer({
     togglePlay,
     playPlayback,
     pausePlayback,
+    toggleSubtitles,
+    fullSubtitleUrl,
+    streamStats,
+    effectiveQuality,
     scheduleScrub,
     commitSeek,
     adjustVolume,
     showControlsTemporarily,
+    showOsd,
+    getEffectiveDuration,
     onClose
   ]);
 
@@ -771,31 +782,50 @@ export function CinemaPlayer({
       return;
     }
 
-    // Sempre consulta X-Media-Duration via HEAD para ter a duração total exata do filme (mesmo em remux MKV)
-    fetch(fullStreamUrl, { method: 'HEAD' }).then(r => {
-      const hdrDur = parseFloat(r.headers.get('X-Media-Duration') || '0');
-      if (hdrDur > 0) {
-        serverDurationRef.current = hdrDur;
-        durationRef.current = Math.max(durationRef.current || 0, hdrDur);
-        setDuration(durationRef.current);
+    let cancelled = false;
+    streamModeRef.current = 'direct';
+
+    const startPlayback = () => {
+      if (cancelled) return;
+      const initialOffset = (resumePosition > 10 && (!durationRef.current || resumePosition < durationRef.current - 15))
+        ? Math.floor(resumePosition)
+        : 0;
+
+      if (initialOffset > 0 && isLocal && streamModeRef.current === 'remux') {
+        streamOffsetRef.current = initialOffset;
+        hasResumedRef.current = true;
+        const sep = fullStreamUrl.includes('?') ? '&' : '?';
+        video.src = `${fullStreamUrl}${sep}startTime=${initialOffset}`;
+        setCurrentTime(initialOffset);
+      } else {
+        video.src = fullStreamUrl;
       }
-    }).catch(() => {});
+      video.load();
+    };
 
-    // Se houver posicao de retomada em arquivo local / stream remuxado, ja inicia direto na posicao com startTime
-    const initialOffset = (resumePosition > 10 && (!durationRef.current || resumePosition < durationRef.current - 15))
-      ? Math.floor(resumePosition)
-      : 0;
-
-    if (initialOffset > 0 && isLocal) {
-      streamOffsetRef.current = initialOffset;
-      hasResumedRef.current = true;
-      const sep = fullStreamUrl.includes('?') ? '&' : '?';
-      video.src = `${fullStreamUrl}${sep}startTime=${initialOffset}`;
-      setCurrentTime(initialOffset);
+    if (isExternalCloudStream) {
+      startPlayback();
     } else {
-      video.src = fullStreamUrl;
+      // Consulta metadados e modo de stream (direct vs remux) antes de iniciar quando aplicável
+      fetch(fullStreamUrl, { method: 'HEAD' }).then(r => {
+        if (cancelled) return;
+        const hdrDur = parseFloat(r.headers.get('X-Media-Duration') || '0');
+        if (hdrDur > 0) {
+          serverDurationRef.current = hdrDur;
+          durationRef.current = Math.max(durationRef.current || 0, hdrDur);
+          setDuration(durationRef.current);
+        }
+        const modeHdr = (r.headers.get('X-Stream-Mode') || '').toLowerCase();
+        const acceptRanges = (r.headers.get('Accept-Ranges') || '').toLowerCase();
+        if (modeHdr === 'remux' || acceptRanges === 'none') {
+          streamModeRef.current = 'remux';
+        } else {
+          streamModeRef.current = 'direct';
+        }
+      }).catch(() => {}).finally(() => {
+        startPlayback();
+      });
     }
-    video.load();
 
     const clearBufferOverlay = () => {
       if (bufferTimeoutRef.current) {
@@ -838,6 +868,12 @@ export function CinemaPlayer({
         else if (vh >= 480 || vw >= 640) detected = '480p SD';
         if (detected) {
           setEffectiveQuality(detected);
+        }
+      }
+
+      if (video.textTracks && video.textTracks.length > 0) {
+        for (let i = 0; i < video.textTracks.length; i++) {
+          video.textTracks[i].mode = subtitlesEnabled ? 'showing' : 'disabled';
         }
       }
 
@@ -933,6 +969,7 @@ export function CinemaPlayer({
     video.addEventListener('error', handleError);
 
     return () => {
+      cancelled = true;
       if (bufferTimeoutRef.current) {
         clearTimeout(bufferTimeoutRef.current);
         bufferTimeoutRef.current = null;
@@ -978,14 +1015,14 @@ export function CinemaPlayer({
       const stats = await getStreamStatus(infoHash);
       if (stats) {
         setStreamStats(stats);
-        if ((stats.canPlay || stats.ready) && isBuffering && videoRef.current?.currentTime > 0) {
+        if ((stats.canPlay || stats.ready) && isBufferingRef.current && videoRef.current?.currentTime > 0) {
           setIsBuffering(false);
         }
       }
     }, 1000);
 
     return () => clearInterval(interval);
-  }, [isLocal, infoHash, isBuffering]);
+  }, [isLocal, infoHash]);
 
   const displayTime = scrubTime !== null ? scrubTime : currentTime;
   const progressPercent = duration > 0 ? Math.min(100, Math.max(0, (displayTime / duration) * 100)) : 0;
@@ -999,7 +1036,7 @@ export function CinemaPlayer({
         className="tv-player-video"
         playsInline
         preload="auto"
-        crossOrigin="anonymous"
+        crossOrigin={isExternalCloudStream ? undefined : 'anonymous'}
       >
         {fullSubtitleUrl && (
           <track

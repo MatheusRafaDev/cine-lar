@@ -6,12 +6,12 @@ import os from 'os';
 import zlib from 'zlib';
 import { timingSafeEqual } from 'crypto';
 import { fileURLToPath } from 'url';
-import { spawn } from 'child_process';
+import { spawn, execFileSync } from 'child_process';
 import WebTorrent from 'webtorrent';
-import { initDb, upsertMovie, searchCatalog, getGenresSummary, getUserFavorites, isUserFavorite, toggleUserFavorite, updateWatchProgress, getWatchHistory, deleteWatchHistory, getMovieById, getUserProfiles, createUserProfile } from './db.js';
+import { initDb, upsertMovie, searchCatalog, getGenresSummary, getUserFavorites, isUserFavorite, toggleUserFavorite, updateWatchProgress, getWatchHistory, deleteWatchHistory, clearAllUserWatchHistory, getMovieById, getUserProfiles, createUserProfile } from './db.js';
 import { seedCatalog, scanLocalMovies } from './seeder.js';
 import { askAiMovieRecommendations } from './aiSearch.js';
-import { getLocalLibrary, streamLocalVideo, deleteLocalFile, renameLocalFile, invalidateLocalCache, removeFileFromLocalCache, getMediaInfo } from './localScanner.js';
+import { getLocalLibrary, streamLocalVideo, deleteLocalFile, renameLocalFile, invalidateLocalCache, removeFileFromLocalCache, getMediaInfo, getCachedLocalMovies } from './localScanner.js';
 import { getOrganizedDownloadPath, groupMediaLibrary } from './organizer.js';
 import { fetchPtBrMetadata, searchPtBrMovie } from './tmdbHelper.js';
 import { analyzeLibrary, executeOrganization } from './libraryOrganizer.js';
@@ -47,8 +47,25 @@ if (typeof process.loadEnvFile === 'function') {
 
 const PORT = process.env.PORT || 8085;
 const HOST = process.env.HOST || '0.0.0.0';
-const CONFIG_FILE = path.join(__dirname, 'config.json');
+const DATA_DIR = process.env.CINELAR_DATA_DIR ? path.resolve(process.env.CINELAR_DATA_DIR) : __dirname;
+try {
+    if (!fs.existsSync(DATA_DIR)) {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+} catch (_) {}
+const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
+const WEB_DIST_DIR = process.env.CINELAR_WEB_DIR ? path.resolve(process.env.CINELAR_WEB_DIR) : path.resolve(__dirname, '..', 'react-tv-app', 'dist');
 let SAVE_PATH = path.normalize(process.env.SAVE_PATH || 'D:\\Filmes');
+
+// Se config.json nao existir ainda em DATA_DIR (ex: primeira execucao no Electron), tenta herdar do diretorio local
+try {
+    if (!fs.existsSync(CONFIG_FILE) && DATA_DIR !== __dirname) {
+        const legacyCfg = path.join(__dirname, 'config.json');
+        if (fs.existsSync(legacyCfg)) {
+            fs.copyFileSync(legacyCfg, CONFIG_FILE);
+        }
+    }
+} catch (_) {}
 
 try {
     if (fs.existsSync(CONFIG_FILE)) {
@@ -177,17 +194,32 @@ const ALLOWED_CORS_ORIGINS = new Set(
         .filter(Boolean)
 );
 
+function isLocalOrTrustedOrigin(origin) {
+    if (!origin || origin === 'null') return true;
+    if (origin.startsWith('file://') || origin.startsWith('app://')) return true;
+    try {
+        const u = new URL(origin);
+        const h = (u.hostname || '').toLowerCase();
+        if (h === 'localhost' || h === '127.0.0.1' || h === '::1') return true;
+        if (/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(h)) return true;
+    } catch (_) {}
+    return false;
+}
+
 function applyCorsHeaders(req, res) {
     const origin = req.headers.origin;
     if (typeof origin !== 'string' || !origin) return true;
 
     res.setHeader('Vary', 'Origin');
-    if (!ALLOWED_CORS_ORIGINS.has(origin)) return false;
+    const allowed = ALLOWED_CORS_ORIGINS.size > 0
+        ? (ALLOWED_CORS_ORIGINS.has(origin) || isLocalOrTrustedOrigin(origin))
+        : isLocalOrTrustedOrigin(origin);
+    if (!allowed) return false;
 
-    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Origin', origin === 'null' ? '*' : origin);
     res.setHeader('Access-Control-Allow-Methods', [...CORS_METHODS, 'OPTIONS'].join(', '));
     res.setHeader('Access-Control-Allow-Headers', [...CORS_HEADERS].join(', '));
-    res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, Content-Length, X-Media-Duration');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, Content-Length, X-Media-Duration, X-Stream-Mode, X-FFmpeg-Available');
     return true;
 }
 
@@ -325,7 +357,7 @@ client.on('torrent', (torrent) => {
 
 // Downloads registry: infoHash -> meta info
 const downloadsRegistry = new Map();
-const DOWNLOADS_FILE = path.join(__dirname, 'downloads.json');
+const DOWNLOADS_FILE = path.join(DATA_DIR, 'downloads.json');
 
 // Load saved downloads history if available (apenas downloads permanentes, nunca streams temporarios)
 try {
@@ -558,9 +590,15 @@ const FFMPEG_CANDIDATES = [
 
 let RESOLVED_FFMPEG = null;
 for (const p of FFMPEG_CANDIDATES) {
-    if (p === 'ffmpeg') {
-        RESOLVED_FFMPEG = 'ffmpeg';
-        break;
+    const isBareCommand = !p.includes('\\') && !p.includes('/');
+    if (isBareCommand) {
+        try {
+            execFileSync(p, ['-version'], { timeout: 1500, stdio: 'ignore' });
+            RESOLVED_FFMPEG = p;
+            break;
+        } catch (_) {
+            continue;
+        }
     }
     if (fs.existsSync(p)) {
         RESOLVED_FFMPEG = p;
@@ -948,6 +986,7 @@ const server = http.createServer(async (req, res) => {
         // Download Cinelar.wgt (ou MatheusFlix.wgt) for Smart TV
         if ((pathname === '/download/Cinelar.wgt' || pathname === '/download/MatheusFlix.wgt') && (req.method === 'GET' || req.method === 'HEAD')) {
             const wgtPath = [
+                path.resolve(__dirname, '..', 'Cinelar-signed.wgt'),
                 path.resolve(__dirname, '..', 'Cinelar.wgt'),
                 path.resolve(__dirname, '..', 'MatheusFlix-signed.wgt'),
                 path.resolve(__dirname, '..', 'MatheusFlix.wgt')
@@ -1053,9 +1092,15 @@ const server = http.createServer(async (req, res) => {
                 'Cache-Control': 'no-cache'
             });
             res.end(JSON.stringify({
+                name: 'Cinelar',
+                version: '2.1.0',
                 status: 'online',
+                localIp: getLocalIpAddress(),
+                port: Number(PORT),
                 savePath: SAVE_PATH,
+                drivePath: PLATFORM_DOWNLOAD_PATH,
                 freeSpaceGB,
+                ffmpegAvailable: Boolean(RESOLVED_FFMPEG),
                 activeTorrents: client.torrents.length,
                 totalDownloads: downloadsRegistry.size,
                 qbittorrentInstalled: fs.existsSync('C:\\Program Files\\qBittorrent\\qbittorrent.exe')
@@ -1154,8 +1199,9 @@ const server = http.createServer(async (req, res) => {
                 res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
                 res.end(JSON.stringify({ success: true, message: 'Filme removido de Continuar Assistindo' }));
             } else {
-                res.writeHead(400, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ error: 'movieId é obrigatório' }));
+                clearAllUserWatchHistory(userId);
+                res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ success: true, message: 'Histórico de exibição limpo com sucesso' }));
             }
             return;
         }
@@ -1551,9 +1597,10 @@ const server = http.createServer(async (req, res) => {
                             downloadsRegistry.set(infoHash, metaItem);
                             persistDownloads();
 
-                            client.add(magnet, { path: targetPath }, (t) => {
+                            const torrent = client.add(magnet, { path: targetPath }, (t) => {
                                 console.log(`[TorrentService] Season pack download iniciado: "${t.name}" (${formatBytes(t.length)})`);
                             });
+                            attachPermanentTorrentHandlers(torrent, infoHash);
                         }
 
                         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -1588,13 +1635,16 @@ const server = http.createServer(async (req, res) => {
                                         seriesName: cleanSeries,
                                         season: sNum,
                                         episode: epNum,
-                                        destinationPath: `Cinelar\\Series\\${cleanSeries}\\${sStr}`,
+                                        destination: isDriveTarget ? 'drive' : 'local',
+                                        destinationPath: isDriveTarget ? `Google Drive\\Series\\${cleanSeries}\\${sStr}` : `Series\\${cleanSeries}\\${sStr}`,
                                         savePath: targetPath,
+                                        saveLocation: isDriveTarget ? 'Google Drive (G:\\Meu Drive\\cinelar)' : 'Pasta Local (D:\\Filmes)',
                                         status: 'downloading',
                                         createdAt: new Date().toISOString()
                                     };
                                     downloadsRegistry.set(epHash, metaItem);
-                                    client.add(ep.magnet, { path: targetPath });
+                                    const epTorrent = client.add(ep.magnet, { path: targetPath });
+                                    attachPermanentTorrentHandlers(epTorrent, epHash);
                                     enqueued++;
                                 }
                             }
@@ -1727,7 +1777,8 @@ const server = http.createServer(async (req, res) => {
                                         createdAt: new Date().toISOString()
                                     };
                                     downloadsRegistry.set(pack.infoHash, metaItem);
-                                    client.add(pack.magnet, { path: targetPath });
+                                    const packTorrent = client.add(pack.magnet, { path: targetPath });
+                                    attachPermanentTorrentHandlers(packTorrent, pack.infoHash);
                                 }
                                 queuedSeasons.push({ season: sNum, infoHash: pack.infoHash, quality: pack.quality });
                             }
@@ -2424,7 +2475,7 @@ const server = http.createServer(async (req, res) => {
                 }
                 if (!poster && meta.title) {
                     try {
-                        const found = searchCatalog(meta.title, { limit: 1 })?.[0];
+                        const found = searchCatalog({ q: meta.title, limit: 1 })?.movies?.[0];
                         if (found && found.poster) {
                             poster = found.poster;
                             backdrop = found.backdrop || found.poster;
@@ -2820,7 +2871,9 @@ const server = http.createServer(async (req, res) => {
                         res.writeHead(200, {
                             'Content-Type': 'video/mp4',
                             'Accept-Ranges': 'none',
-                            'X-Media-Duration': String(mediaDur)
+                            'X-Media-Duration': String(mediaDur),
+                            'X-Stream-Mode': 'remux',
+                            'X-FFmpeg-Available': RESOLVED_FFMPEG ? '1' : '0'
                         });
                         res.end();
                         return;
@@ -2909,7 +2962,9 @@ const server = http.createServer(async (req, res) => {
                         'Content-Length': total,
                         'Content-Type': contentType,
                         'Accept-Ranges': 'bytes',
-                        'Access-Control-Expose-Headers': 'Content-Range, Accept-Ranges, Content-Length, X-Media-Duration'
+                        'X-Stream-Mode': 'direct',
+                        'X-FFmpeg-Available': RESOLVED_FFMPEG ? '1' : '0',
+                        'Access-Control-Expose-Headers': 'Content-Range, Accept-Ranges, Content-Length, X-Media-Duration, X-Stream-Mode, X-FFmpeg-Available'
                     });
                     res.end();
                     return;
@@ -3118,7 +3173,7 @@ const server = http.createServer(async (req, res) => {
 
                     if (!poster && title) {
                         try {
-                            const found = searchCatalog(title, { limit: 1 })?.[0];
+                            const found = searchCatalog({ q: title, limit: 1 })?.movies?.[0];
                             if (found && found.poster) {
                                 poster = found.poster;
                                 backdrop = found.backdrop || found.poster;
@@ -3382,11 +3437,11 @@ const server = http.createServer(async (req, res) => {
             const torrent = getActiveTorrent(targetKey);
             const deleteFiles = urlObj.searchParams.get('deleteFiles') !== 'false';
 
-            // Verifica também se corresponde a um filme local escaneado em D:\Filmes (ex: quando chamado via imdbId tt...)
+            // Verifica também se corresponde a um filme local escaneado em D:\Filmes ou G:\Meu Drive (ex: quando chamado via imdbId tt...)
             let matchedLocalFile = null;
             if (deleteFiles) {
                 try {
-                    const localList = getCachedLocalMovies(SAVE_PATH) || [];
+                    const localList = getCachedLocalMovies() || [];
                     matchedLocalFile = localList.find(m =>
                         String(m.imdbId || '').toLowerCase() === id ||
                         String(m.id || '').toLowerCase() === id ||
@@ -3416,13 +3471,17 @@ const server = http.createServer(async (req, res) => {
             setImmediate(() => {
                 if (deleteFiles) {
                     if (item || torrent) {
-                        cleanupCancelledDownload(item, torrent, SAVE_PATH);
+                        const targetSaveBase = (item?.destination === 'drive' || (item?.savePath && PLATFORM_DOWNLOAD_PATH && isPathInsideBase(item.savePath, PLATFORM_DOWNLOAD_PATH)))
+                            ? PLATFORM_DOWNLOAD_PATH
+                            : SAVE_PATH;
+                        cleanupCancelledDownload(item, torrent, targetSaveBase);
                     }
-                    if (matchedLocalFile?.filePath && fs.existsSync(matchedLocalFile.filePath)) {
+                    if (matchedLocalFile?.filePath && fs.existsSync(matchedLocalFile.filePath) && isAllowedMediaPath(matchedLocalFile.filePath)) {
                         try {
+                            const fileBase = (PLATFORM_DOWNLOAD_PATH && isPathInsideBase(matchedLocalFile.filePath, PLATFORM_DOWNLOAD_PATH)) ? PLATFORM_DOWNLOAD_PATH : SAVE_PATH;
                             fs.unlinkSync(matchedLocalFile.filePath);
                             const parentDir = path.dirname(matchedLocalFile.filePath);
-                            if (parentDir && path.resolve(parentDir).toLowerCase() !== path.resolve(SAVE_PATH).toLowerCase()) {
+                            if (parentDir && path.resolve(parentDir).toLowerCase() !== path.resolve(fileBase).toLowerCase()) {
                                 const rem = fs.readdirSync(parentDir);
                                 if (rem.length === 0) fs.rmdirSync(parentDir);
                             }
@@ -3510,13 +3569,18 @@ const server = http.createServer(async (req, res) => {
         // Servidor Web Estático Cine Lar TV (react-tv-app/dist) com Gzip e Cache
         // -----------------------------------------------------------------
         if (req.method === 'GET' || req.method === 'HEAD') {
-            const DIST_DIR = path.resolve(__dirname, '..', 'react-tv-app', 'dist');
+            const DIST_DIR = WEB_DIST_DIR;
             if (fs.existsSync(DIST_DIR)) {
                 let reqPath = pathname;
                 if (reqPath === '/' || !reqPath) reqPath = '/index.html';
 
                 const safePath = path.normalize(reqPath).replace(/^(\.\.[\/\\])+/, '');
                 let filePath = path.join(DIST_DIR, safePath);
+                if (!isPathInsideBase(filePath, DIST_DIR)) {
+                    res.writeHead(403, { 'Content-Type': 'text/plain' });
+                    res.end('Forbidden');
+                    return;
+                }
 
                 // Rota SPA: se arquivo não existe e não tem extensão, entrega index.html
                 if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
@@ -3595,6 +3659,35 @@ const server = http.createServer(async (req, res) => {
     }
 });
 
+server.on('error', (err) => {
+    console.error('[TorrentService] HTTP Server error:', err?.message || err);
+    if (err?.code === 'EADDRINUSE') {
+        console.error(`[TorrentService] Porta ${PORT} já está em uso.`);
+        process.exit(1);
+    }
+});
+
+function shutdownGracefully(signal) {
+    console.log(`[TorrentService] Encerrando servidor (${signal})...`);
+    try { persistDownloads(); } catch (_) {}
+    try {
+        client.destroy(() => {
+            server.close(() => process.exit(0));
+        });
+        setTimeout(() => process.exit(0), 2500).unref();
+    } catch (_) {
+        process.exit(0);
+    }
+}
+
+process.on('SIGINT', () => shutdownGracefully('SIGINT'));
+process.on('SIGTERM', () => shutdownGracefully('SIGTERM'));
+process.on('message', (msg) => {
+    if (msg === 'shutdown' || msg?.type === 'shutdown') {
+        shutdownGracefully('IPC');
+    }
+});
+
 server.listen(PORT, HOST, () => {
     const localIp = getLocalIpAddress();
     console.log(`=======================================================`);
@@ -3603,6 +3696,12 @@ server.listen(PORT, HOST, () => {
     console.log(`Smart TV / Rede:   http://${localIp}:${PORT}`);
     console.log(`Pasta de Midia:    ${SAVE_PATH}`);
     console.log(`=======================================================`);
+
+    if (typeof process.send === 'function') {
+        try {
+            process.send({ type: 'ready', port: Number(PORT), localIp });
+        } catch (_) {}
+    }
 
     // Start background catalog seeding
     seedCatalog(SAVE_PATH).catch(err => {

@@ -6,7 +6,13 @@ import { fileURLToPath } from 'url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const DB_PATH = path.join(__dirname, 'movies.db');
+const DATA_DIR = process.env.CINELAR_DATA_DIR ? path.resolve(process.env.CINELAR_DATA_DIR) : __dirname;
+try {
+    if (!fs.existsSync(DATA_DIR)) {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+} catch (_) {}
+const DB_PATH = path.join(DATA_DIR, 'movies.db');
 
 let db = null;
 
@@ -492,6 +498,13 @@ export function deleteWatchHistory(userId, movieId) {
         WHERE user_id = ? AND (movie_id = ? OR title = ?)
     `).run(userId, movieId, movieId);
     return res.changes > 0;
+}
+
+export function clearAllUserWatchHistory(userId) {
+    if (!userId) return false;
+    const database = getDb();
+    database.prepare('DELETE FROM watch_history WHERE user_id = ?').run(userId);
+    return true;
 }
 
 // Perfis de Usuário 100% Nativos (Sem dependência de serviços externos)

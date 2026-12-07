@@ -165,11 +165,18 @@ export function getServerUrl() {
 
   if (typeof window !== 'undefined') {
     const host = window.location.hostname;
+    const port = window.location.port || String(DEFAULT_PORT);
     if (host === 'localhost' || host === '127.0.0.1') {
-      return `http://${host}:${DEFAULT_PORT}`;
+      return `http://${host}:${port}`;
     }
-    if (host && !host.startsWith('file')) {
-      return `http://${host}:${DEFAULT_PORT}`;
+    if (host && !host.startsWith('file') && window.location.protocol !== 'file:') {
+      return `http://${host}:${port}`;
+    }
+    if (window.electronAPI?.defaultServerUrl) {
+      return String(window.electronAPI.defaultServerUrl).replace(/\/$/, '');
+    }
+    if (window.location.protocol === 'file:' && window.electronAPI) {
+      return `http://127.0.0.1:${DEFAULT_PORT}`;
     }
   }
   return `http://${DEFAULT_HOST}:${DEFAULT_PORT}`;
@@ -180,12 +187,42 @@ export async function discoverServerOnNetwork() {
   if (isDiscovering) return false;
   isDiscovering = true;
   try {
+    const probeDirectUrl = async (hostOrOrigin, persistIp = false) => {
+      const testUrl = `${hostOrOrigin}/api/status`;
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const tid = ctrl ? setTimeout(() => ctrl.abort(), 900) : null;
+      try {
+        const res = await fetch(testUrl, { signal: ctrl?.signal });
+        if (res.ok) {
+          const data = await res.json().catch(() => null);
+          if (data && (data.status === 'online' || data.name === 'Cinelar')) {
+            if (persistIp) {
+              const u = new URL(hostOrOrigin);
+              setStoredServerIp(u.hostname);
+            }
+            return true;
+          }
+        }
+      } catch (_) {
+      } finally {
+        if (tid) clearTimeout(tid);
+      }
+      return false;
+    };
+
+    // Em ambiente desktop (Electron / localhost), testa loopback imediatamente antes de varrer a sub-rede
+    if (typeof window !== 'undefined' && (window.electronAPI || window.location.protocol === 'file:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
+      if (await probeDirectUrl(`http://127.0.0.1:${DEFAULT_PORT}`, false)) {
+        return true;
+      }
+    }
+
     const currentUrl = getServerUrl();
     let subnet = '192.168.15';
     try {
       const u = new URL(currentUrl);
       const parts = u.hostname.split('.');
-      if (parts.length === 4) {
+      if (parts.length === 4 && u.hostname !== '127.0.0.1') {
         subnet = `${parts[0]}.${parts[1]}.${parts[2]}`;
       }
     } catch (_) {}
@@ -195,22 +232,8 @@ export async function discoverServerOnNetwork() {
 
     const probeIp = async (lastOctet) => {
       const testHost = `${subnet}.${lastOctet}`;
-      const testUrl = `http://${testHost}:${DEFAULT_PORT}/api/status`;
-      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const tid = ctrl ? setTimeout(() => ctrl.abort(), 1200) : null;
-      try {
-        const res = await fetch(testUrl, { signal: ctrl?.signal });
-        if (res.ok) {
-          const data = await res.json().catch(() => null);
-          if (data && (data.status === 'online' || data.name === 'Cinelar')) {
-            return testHost;
-          }
-        }
-      } catch (_) {
-      } finally {
-        if (tid) clearTimeout(tid);
-      }
-      return null;
+      const ok = await probeDirectUrl(`http://${testHost}:${DEFAULT_PORT}`, false);
+      return ok ? testHost : null;
     };
 
     for (let i = 0; i < candidateIps.length; i += 6) {
@@ -1324,7 +1347,7 @@ export function toggleFavorite(movie) {
       if (targetId && fId && targetId === fId) return true;
       if (targetImdb && fImdb && targetImdb === fImdb) return true;
       if (targetPath && fPath && (targetPath === fPath || targetPath.endsWith(fPath) || fPath.endsWith(targetPath))) return true;
-      if (targetTitle && fTitle && (targetTitle === fTitle || targetTitle.includes(fTitle) || fTitle.includes(targetTitle))) return true;
+      if (targetTitle && fTitle && targetTitle === fTitle) return true;
       return false;
     });
 

@@ -44,9 +44,17 @@ export function SettingsView({
   const [toastMessage, setToastMessage] = useState('');
   const [isTestingConnection, setIsTestingConnection] = useState(false);
   const [isRescanning, setIsRescanning] = useState(false);
+  const isElectron = typeof window !== 'undefined' && Boolean(window.electronAPI?.isElectron);
+  const [desktopSettings, setDesktopSettings] = useState({ minimizeToTray: true, openAtLogin: false });
+  const [appInfo, setAppInfo] = useState(null);
 
   const categoryRefs = useRef([]);
   const actionRefs = useRef([]);
+  const toastTimerRef = useRef(null);
+
+  useEffect(() => () => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+  }, []);
 
   const isViewFocused = activeZone === 'rows';
 
@@ -57,16 +65,32 @@ export function SettingsView({
     }
   }, [isViewFocused, focusedIndex]);
 
-  // Carrega status detalhado e telemetria de armazenamento ao abrir a tela
+  // Carrega status detalhado e telemetria de armazenamento ao abrir ou reconectar
   useEffect(() => {
     getServerDetailedStatus().then(st => setDetailedStatus(st)).catch(() => {});
     getStorageTelemetry().then(st => setStorageData(st)).catch(() => {});
     setDriveConfigState(getDriveConfig());
-  }, []);
+    if (isElectron) {
+      window.electronAPI?.getSettings?.().then(s => { if (s) setDesktopSettings(s); }).catch(() => {});
+      window.electronAPI?.getAppInfo?.().then(info => { if (info) setAppInfo(info); }).catch(() => {});
+    }
+  }, [serverStatus, isElectron]);
 
   const showToast = (msg) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(''), 3500);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastMessage(''), 3500);
+  };
+
+  const handleToggleDesktopSetting = async (key) => {
+    if (!isElectron) return;
+    const next = { ...desktopSettings, [key]: !desktopSettings[key] };
+    setDesktopSettings(next);
+    try {
+      const saved = await window.electronAPI.setSettings(next);
+      if (saved) setDesktopSettings(saved);
+      showToast('Preferência desktop atualizada!');
+    } catch (_) {}
   };
 
   const handleTestConnection = async () => {
@@ -428,6 +452,79 @@ export function SettingsView({
                   <span>{isOrganizing ? 'Organizando...' : 'Organizar Agora'}</span>
                 </button>
               </div>
+
+              {/* Acesso Smart TV & Aplicativo Desktop (Electron) */}
+              {(detailedStatus?.localIp || isElectron) && (
+                <div style={{ background: 'rgba(88, 101, 242, 0.08)', border: '1px solid rgba(88, 101, 242, 0.25)', padding: '20px', borderRadius: '14px', marginTop: '16px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+                    <div>
+                      <div style={{ fontSize: '15px', fontWeight: 700, color: '#FFFFFF' }}>
+                        Acesso Rápido na Smart TV / Celular
+                      </div>
+                      <div style={{ fontSize: '13px', color: 'var(--text-muted)', marginTop: '2px' }}>
+                        Abra na TV: <strong style={{ color: '#93c5fd' }}>http://{detailedStatus?.localIp || appInfo?.localIp || 'localhost'}:{detailedStatus?.port || 8085}</strong>
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="tv-btn tv-btn-secondary"
+                        onClick={() => {
+                          const url = `http://${detailedStatus?.localIp || appInfo?.localIp || 'localhost'}:${detailedStatus?.port || 8085}`;
+                          if (isElectron && window.electronAPI?.copyText) {
+                            window.electronAPI.copyText(url);
+                          } else if (navigator.clipboard?.writeText) {
+                            navigator.clipboard.writeText(url).catch(() => {});
+                          }
+                          showToast(`Endereço copiado: ${url}`);
+                        }}
+                        style={{ padding: '10px 18px', borderRadius: '10px', fontWeight: 700, height: '42px', fontSize: '13px' }}
+                      >
+                        <span className="material-icons" style={{ fontSize: '17px' }}>content_copy</span>
+                        <span>Copiar URL da TV</span>
+                      </button>
+                      {isElectron && (
+                        <button
+                          type="button"
+                          className="tv-btn tv-btn-secondary"
+                          onClick={() => window.electronAPI.openPath(detailedStatus?.savePath || 'D:\\Filmes')}
+                          style={{ padding: '10px 18px', borderRadius: '10px', fontWeight: 700, height: '42px', fontSize: '13px' }}
+                        >
+                          <span className="material-icons" style={{ fontSize: '17px' }}>folder_open</span>
+                          <span>Abrir Pasta de Filmes</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {isElectron && (
+                    <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', paddingTop: '8px', borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+                      <button
+                        type="button"
+                        className="tv-btn tv-btn-secondary"
+                        onClick={() => handleToggleDesktopSetting('minimizeToTray')}
+                        style={{ padding: '8px 16px', borderRadius: '10px', fontWeight: 600, height: '40px', fontSize: '13px', background: desktopSettings.minimizeToTray ? 'rgba(34, 197, 94, 0.2)' : 'rgba(255,255,255,0.08)' }}
+                      >
+                        <span className="material-icons" style={{ fontSize: '18px', color: desktopSettings.minimizeToTray ? '#4ade80' : '#94a3b8' }}>
+                          {desktopSettings.minimizeToTray ? 'check_box' : 'check_box_outline_blank'}
+                        </span>
+                        <span>Minimizar para bandeja ao fechar</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="tv-btn tv-btn-secondary"
+                        onClick={() => handleToggleDesktopSetting('openAtLogin')}
+                        style={{ padding: '8px 16px', borderRadius: '10px', fontWeight: 600, height: '40px', fontSize: '13px', background: desktopSettings.openAtLogin ? 'rgba(34, 197, 94, 0.2)' : 'rgba(255,255,255,0.08)' }}
+                      >
+                        <span className="material-icons" style={{ fontSize: '18px', color: desktopSettings.openAtLogin ? '#4ade80' : '#94a3b8' }}>
+                          {desktopSettings.openAtLogin ? 'check_box' : 'check_box_outline_blank'}
+                        </span>
+                        <span>Iniciar com o Windows</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -687,7 +784,9 @@ export function SettingsView({
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '14px', fontSize: '13px' }}>
                   <div>
                     <span style={{ color: 'var(--text-subtle)' }}>Versão do App: </span>
-                    <strong style={{ color: '#FFFFFF' }}>Cinelar TV v2.0.0 (Native Tizen)</strong>
+                    <strong style={{ color: '#FFFFFF' }}>
+                      {isElectron ? `Cinelar Desktop v${appInfo?.version || '2.1.0'} (Electron)` : 'Cinelar TV v2.1.0 (Native Tizen)'}
+                    </strong>
                   </div>
                   <div>
                     <span style={{ color: 'var(--text-subtle)' }}>Motor de Streaming: </span>

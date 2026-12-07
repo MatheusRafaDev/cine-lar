@@ -25,6 +25,7 @@ export function SearchView({
   const [results, setResults] = useState([]);
   const [loading, setLoading] = useState(false);
   const debounceTimerRef = useRef(null);
+  const searchSeqRef = useRef(0);
 
   // Carrega sugestões iniciais populares quando a tela abre
   useEffect(() => {
@@ -40,25 +41,39 @@ export function SearchView({
   }, [serverStatus]);
 
   const performSearch = useCallback(async (q) => {
+    const seq = ++searchSeqRef.current;
     if (serverStatus !== 'online') {
       setResults([]);
       setLoading(false);
       return;
     }
     if (!q || !q.trim()) {
-      const trending = await getTrendingMovies();
-      setResults(trending.slice(0, 18));
-      setLoading(false);
+      setLoading(true);
+      try {
+        const trending = await getTrendingMovies();
+        if (searchSeqRef.current === seq) {
+          setResults(trending.slice(0, 18));
+        }
+      } catch (_) {
+      } finally {
+        if (searchSeqRef.current === seq) setLoading(false);
+      }
       return;
     }
     setLoading(true);
     try {
       const res = await searchMovies(q);
-      setResults(res);
+      if (searchSeqRef.current === seq) {
+        setResults(res);
+      }
     } catch (_) {
-      setResults([]);
+      if (searchSeqRef.current === seq) {
+        setResults([]);
+      }
     } finally {
-      setLoading(false);
+      if (searchSeqRef.current === seq) {
+        setLoading(false);
+      }
     }
   }, [serverStatus]);
 
@@ -103,6 +118,7 @@ export function SearchView({
             onSelectMovie(enrichMovie ? enrichMovie(raw) : raw);
           }
         },
+        getResultsCount: () => (results ? results.length : 0),
         getResult: (colIdx) => {
           if (results && results[colIdx]) {
             const raw = results[colIdx];
@@ -199,7 +215,8 @@ export function SearchView({
                     key={movie.id || movie.imdbId || idx}
                     movie={movie}
                     isFocused={isCardFocused}
-                    onClick={() => onSelectMovie(movie)}
+                    onSelect={onSelectMovie}
+                    onContextMenu={onSelectMovie}
                   />
                 );
               })}

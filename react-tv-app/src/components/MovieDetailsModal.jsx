@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { motion } from 'framer-motion';
 import {
   getMovieDetails,
@@ -13,7 +13,8 @@ import {
   getSavedProgress,
   isInWatchHistory,
   clearWatchProgress,
-  formatTime
+  formatTime,
+  resolveMoviePoster
 } from '../services/api';
 
 export function parseStreamDetails(stream, index) {
@@ -132,6 +133,13 @@ export function MovieDetailsModal({
   const [seriesDownloadDestination, setSeriesDownloadDestination] = useState((isDriveLowSpace && movie?.preferredDestination === 'drive') ? 'local' : (movie?.preferredDestination || 'local')); // 'local' | 'drive'
   const [seasonPacks, setSeasonPacks] = useState([]);
   const [loadingSeasonPacks, setLoadingSeasonPacks] = useState(false);
+  const [posterFailed, setPosterFailed] = useState(false);
+  const [resolvedPoster, setResolvedPoster] = useState('');
+  const toastTimerRef = useRef(null);
+
+  useEffect(() => () => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+  }, []);
 
   useEffect(() => {
     if (movie?.preferredDestination) {
@@ -150,20 +158,23 @@ export function MovieDetailsModal({
     movie?.isCloud || movie?.isDrive || movie?.storageLocation === 'drive'
   );
 
-  const showToast = (msg) => {
+  const showToast = useCallback((msg) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(''), 3500);
-  };
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastMessage(''), 3500);
+  }, []);
 
   useEffect(() => {
     if (!movie) return;
-    const target = details || movie;
-    setFavorite(isFavorite(target.id || target.movieId || movie.id, target.imdbId || movie.imdbId, target.title || movie.title));
+    setDetails(movie);
+    setPosterFailed(false);
+    setResolvedPoster('');
+    setFavorite(isFavorite(movie.id || movie.movieId, movie.imdbId, movie.title));
 
     let isMounted = true;
     setLoading(true);
 
-    if (isSeries) {
+    if (Boolean(movie?.isSeries || movie?.type === 'series')) {
       // Carrega metadados da série (temporadas e episódios)
       getSeriesMeta(movie.imdbId || movie.id)
         .then(meta => {
@@ -198,7 +209,7 @@ export function MovieDetailsModal({
     }
 
     return () => { isMounted = false; };
-  }, [movie, isSeries]);
+  }, [movie?.id, movie?.imdbId, movie?.type, movie?.isSeries]);
 
   const loadStreamsForEpisode = async (imdbId, season, episode, title) => {
     setLoadingStreams(true);
@@ -228,12 +239,27 @@ export function MovieDetailsModal({
   };
 
   const title = details?.title || movie?.title || 'Sem título';
-  const poster = details?.poster || movie?.poster || '';
+  const rawPoster = details?.poster || movie?.poster || '';
+  const poster = resolvedPoster || rawPoster;
   const backdrop = details?.backdrop || movie?.backdrop || poster;
   const synopsis = details?.overviewBr || details?.synopsisBr || details?.overview || details?.synopsis || details?.description || movie?.overviewBr || movie?.overview || movie?.synopsis || movie?.description || 'Sem sinopse disponível.';
   const streams = details?.streams || [];
   const resolvedLocalPath = details?.filePath || details?.videoPath || details?.localFile?.videoPath || movie?.filePath || movie?.videoPath || '';
+  const hasPhysicalDiskPath = Boolean(resolvedLocalPath && (resolvedLocalPath.includes(':\\') || resolvedLocalPath.includes(':/') || resolvedLocalPath.startsWith('\\\\')));
   const isLocal = Boolean(resolvedLocalPath);
+
+  useEffect(() => {
+    if ((!rawPoster || posterFailed) && movie) {
+      let active = true;
+      resolveMoviePoster(details || movie).then(found => {
+        if (active && found && found !== rawPoster) {
+          setResolvedPoster(found);
+          setPosterFailed(false);
+        }
+      });
+      return () => { active = false; };
+    }
+  }, [rawPoster, posterFailed, movie, details]);
 
   // Progresso salvo previamente no histórico
   const savedProgress = useMemo(() => {
@@ -463,28 +489,6 @@ export function MovieDetailsModal({
     onClose?.();
   }, [details, movie, title, onClose]);
 
-  // Baixa temporada direto sem modal
-  const handleOpenSeriesDownloadDialog = useCallback(async () => {
-    if (isLocal) {
-      showToast('Esta série já está salva no computador em D:\\Filmes\\Series.');
-      return;
-    }
-    showToast(`Buscando download da Temporada ${selectedSeason}...`);
-    try {
-      const imdb = details?.imdbId || movie?.imdbId || details?.id || movie?.id;
-      const packs = await getSeasonTorrents({ imdbId: imdb, season: selectedSeason, title });
-      if (packs && packs.length > 0) {
-        handleExecuteSeasonPackDownload(packs[0], 'local');
-      } else if (episodeStreams && episodeStreams.length > 0) {
-        executeDownloadStream(episodeStreams[0], 'local');
-      } else {
-        showToast('Nenhum pacote de temporada encontrado.');
-      }
-    } catch (err) {
-      showToast(`Erro ao baixar temporada: ${err.message}`);
-    }
-  }, [isLocal, details, movie, selectedSeason, title, handleExecuteSeasonPackDownload, episodeStreams, executeDownloadStream]);
-
   const handleExecuteSeasonPackDownload = useCallback(async (pack, destination = 'local') => {
     if (!pack || !pack.magnet) {
       showToast('Opção de download inválida.');
@@ -516,7 +520,7 @@ export function MovieDetailsModal({
       setDownloading(false);
       setSeriesDownloadModalOpen(false);
     }
-  }, [details, movie, selectedSeason, title, onDownloadStarted]);
+  }, [details, movie, selectedSeason, title, onDownloadStarted, showToast]);
 
   const handleExecuteDownloadAllSeasons = useCallback(async (destination = 'local') => {
     setDownloading(true);
@@ -544,7 +548,35 @@ export function MovieDetailsModal({
       setDownloading(false);
       setSeriesDownloadModalOpen(false);
     }
-  }, [details, movie, title, seriesMeta, selectedSeason, onDownloadStarted]);
+  }, [details, movie, title, seriesMeta, selectedSeason, onDownloadStarted, showToast]);
+
+  // Baixa temporada ou serie completa direto sem modal
+  const handleOpenSeriesDownloadDialog = useCallback(async (seasonOnly = true) => {
+    if (isLocal) {
+      showToast('Esta série já está salva no computador em D:\\Filmes\\Series.');
+      return;
+    }
+    const dest = downloadDestination || 'local';
+    if (seasonOnly === false) {
+      showToast(`Iniciando download de todas as temporadas de "${title}"...`);
+      await handleExecuteDownloadAllSeasons(dest);
+      return;
+    }
+    showToast(`Buscando download da Temporada ${selectedSeason}...`);
+    try {
+      const imdb = details?.imdbId || movie?.imdbId || details?.id || movie?.id;
+      const packs = await getSeasonTorrents({ imdbId: imdb, season: selectedSeason, title });
+      if (packs && packs.length > 0) {
+        await handleExecuteSeasonPackDownload(packs[0], dest);
+      } else if (episodeStreams && episodeStreams.length > 0) {
+        await executeDownloadStream(episodeStreams[0], dest);
+      } else {
+        showToast('Nenhum pacote de temporada encontrado.');
+      }
+    } catch (err) {
+      showToast(`Erro ao baixar temporada: ${err.message}`);
+    }
+  }, [isLocal, downloadDestination, details, movie, selectedSeason, title, handleExecuteSeasonPackDownload, handleExecuteDownloadAllSeasons, episodeStreams, executeDownloadStream, showToast]);
 
   // Botões de ação principais do modal
   const actionButtons = useMemo(() => {
@@ -581,8 +613,8 @@ export function MovieDetailsModal({
       });
     }
 
-    // 3. Baixar para o PC / Excluir Arquivo Local se já estiver salvo no disco
-    if (isLocal && onDeleteLocal) {
+    // 3. Baixar para o PC / Excluir Arquivo Local se já estiver salvo fisicamente no disco
+    if (isLocal && hasPhysicalDiskPath && onDeleteLocal) {
       list.push({
         id: 'delete_local',
         icon: 'delete_forever',
@@ -590,7 +622,7 @@ export function MovieDetailsModal({
         warning: true,
         action: () => onDeleteLocal({ ...movie, ...details })
       });
-    } else {
+    } else if (!isDrive) {
       list.push({
         id: 'download',
         icon: isLocal
@@ -651,6 +683,8 @@ export function MovieDetailsModal({
     hasResume,
     resumePos,
     isLocal,
+    hasPhysicalDiskPath,
+    isDrive,
     isSeries,
     selectedEpisode,
     loading,
@@ -680,6 +714,8 @@ export function MovieDetailsModal({
         handleSubNav: () => {},
         handleSubDir: () => {},
         handleSubEnter: () => {},
+        getStreamBaseIndex: () => actionButtons.length,
+        getItemsCount: () => actionButtons.length + (isLocal ? 0 : currentAvailableStreams.length),
         triggerAction: (idx) => {
           if (idx < actionButtons.length) {
             actionButtons[idx].action();
@@ -690,7 +726,7 @@ export function MovieDetailsModal({
         }
       };
     }
-  }, [modalActionRef, actionButtons, handleStreamSelect]);
+  }, [modalActionRef, actionButtons, currentAvailableStreams.length, isLocal, handleStreamSelect]);
 
   if (!movie) return null;
 
@@ -752,16 +788,28 @@ export function MovieDetailsModal({
           <div className="tv-modal-hero-gradient" />
 
           <div className="tv-modal-hero-content">
-            <img src={poster} alt={title} className="tv-modal-poster" />
+            {poster && !posterFailed ? (
+              <img
+                src={poster}
+                alt={title}
+                className="tv-modal-poster"
+                onError={() => setPosterFailed(true)}
+              />
+            ) : (
+              <div className="tv-modal-poster" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', background: 'linear-gradient(145deg, #1b1f2c, #0f1118)', gap: '8px', padding: '12px', textAlign: 'center' }}>
+                <span className="material-icons" style={{ fontSize: '42px', color: 'rgba(255,255,255,0.3)' }}>movie</span>
+                <span style={{ fontSize: '12px', color: 'rgba(255,255,255,0.65)', fontWeight: 600 }}>{title}</span>
+              </div>
+            )}
 
             <div className="tv-modal-meta-box">
               <h1 className="tv-modal-title">{title}</h1>
 
               <div className="tv-modal-pills">
-                {details.imdbRating && (
+                {details?.imdbRating && (
                   <span className="tv-badge-pill tv-badge-imdb">IMDb {details.imdbRating}</span>
                 )}
-                {details.year && (
+                {details?.year && (
                   <span className="tv-badge-pill">{details.year}</span>
                 )}
                 {isSeries && (

@@ -32,6 +32,7 @@ export function useSpatialNav({
   rowCount = 1,
   getColCount = null,
   headerCount = 7,
+  navItems = NAV_ITEMS,
   localFilterCount = 0,
   modalItemsCount = 3,
   searchActionRef = null,
@@ -41,6 +42,7 @@ export function useSpatialNav({
   onCloseQuickMenu = null,
   onQuickMenuSelect = null,
   onTabChange = null,
+  onShortcutTab = null,
   onLocalFilterChange = null
 }) {
   const [activeZone, setActiveZone] = useState('rows'); // 'header' | 'hero' | 'rows' | 'modal' | 'player' | 'search-keyboard' | 'search-results' | 'local-filters'
@@ -78,6 +80,7 @@ export function useSpatialNav({
     rowCount,
     getColCount,
     headerCount,
+    navItems,
     localFilterCount,
     modalItemsCount,
     searchActionRef,
@@ -97,6 +100,7 @@ export function useSpatialNav({
     onCloseQuickMenu,
     onQuickMenuSelect,
     onTabChange,
+    onShortcutTab,
     onLocalFilterChange
   };
 
@@ -124,7 +128,8 @@ export function useSpatialNav({
     clearTimeout(tabChangeTimerRef.current);
     tabChangeTimerRef.current = null;
     const idx = stateRef.current.headerIndex;
-    const item = NAV_ITEMS[idx];
+    const list = stateRef.current.navItems || NAV_ITEMS;
+    const item = list[idx];
     if (item && item.id !== stateRef.current.activeTab) {
       pendingDescendRef.current = true;
       stateRef.current.onTabChange?.(idx);
@@ -306,7 +311,8 @@ export function useSpatialNav({
     prevTabRef.current = activeTab;
 
     // Sincroniza o índice do header com a tab atual
-    const tabIdx = NAV_ITEMS.findIndex(item => item.id === activeTab);
+    const activeNavList = stateRef.current.navItems || NAV_ITEMS;
+    const tabIdx = activeNavList.findIndex(item => item.id === activeTab);
     if (tabIdx >= 0) {
       setHeaderIndex(tabIdx);
       stateRef.current.headerIndex = tabIdx;
@@ -358,6 +364,20 @@ export function useSpatialNav({
 
   // 4. Manipulador global persistente de teclas (SINGLE LISTENER - ZERO GC CHURN)
   const handleKeyDown = useCallback((e) => {
+    const targetEl = e.target;
+    const isEditableTarget = Boolean(
+      targetEl &&
+      (targetEl.tagName === 'INPUT' || targetEl.tagName === 'TEXTAREA' || targetEl.tagName === 'SELECT' || targetEl.isContentEditable)
+    );
+    if (isEditableTarget) {
+      const kCode = e.keyCode || e.which || 0;
+      if (kCode === 27 || kCode === 10009 || e.key === 'Escape') {
+        e.preventDefault();
+        targetEl.blur?.();
+      }
+      return;
+    }
+
     const s = stateRef.current;
     const code = e.keyCode || e.which || 0;
     const key = e.key || '';
@@ -385,28 +405,36 @@ export function useSpatialNav({
     const isBlueKey = code === 406 || key === 'ColorF3Blue';
 
     if (!s.isPlayerOpen && !s.isModalOpen && !s.isQuickMenuOpen && !s.isSeeMoreOpen) {
+      const jumpToTabId = (tabId) => {
+        if (s.onShortcutTab) {
+          s.onShortcutTab(tabId);
+          return;
+        }
+        const idx = (s.navItems || NAV_ITEMS).findIndex(i => i.id === tabId);
+        if (idx >= 0) s.onTabChange?.(idx);
+      };
       if (isRedKey) {
         e.preventDefault();
         e.stopPropagation();
-        s.onTabChange?.(6); // Buscar
+        jumpToTabId('search');
         return;
       }
       if (isGreenKey) {
         e.preventDefault();
         e.stopPropagation();
-        s.onTabChange?.(4); // Pasta Local / Google Drive
+        jumpToTabId('local');
         return;
       }
       if (isYellowKey) {
         e.preventDefault();
         e.stopPropagation();
-        s.onTabChange?.(3); // Favoritos / Minha Lista
+        jumpToTabId('favorites');
         return;
       }
       if (isBlueKey) {
         e.preventDefault();
         e.stopPropagation();
-        s.onTabChange?.(5); // Downloads
+        jumpToTabId('downloads');
         return;
       }
     }
@@ -552,8 +580,8 @@ export function useSpatialNav({
         return;
       }
 
-      const baseIdx = s.modalStreamBaseIndex || 3;
-      const totalItems = s.modalItemsCount || 3;
+      const baseIdx = s.modalActionRef?.current?.getStreamBaseIndex?.() ?? (s.modalStreamBaseIndex || 3);
+      const totalItems = s.modalActionRef?.current?.getItemsCount?.() ?? (s.modalItemsCount || 3);
 
       if (isLeft) {
         e.preventDefault();
@@ -954,8 +982,9 @@ export function useSpatialNav({
           stateRef.current.activeZone = 'search-results';
         }
       } else if (s.activeZone === 'search-results') {
+        const maxResultIdx = Math.max(0, (s.searchActionRef?.current?.getResultsCount?.() ?? 100) - 1);
         setResultsColIndex(c => {
-          const next = c + 1;
+          const next = Math.min(maxResultIdx, c + 1);
           stateRef.current.resultsColIndex = next;
           return next;
         });

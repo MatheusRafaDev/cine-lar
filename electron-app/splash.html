@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <title>Cine Lar</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: transparent;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      overflow: hidden;
+    }
+    .splash-card {
+      width: 100%;
+      height: 100%;
+      background: linear-gradient(160deg, #16171b 0%, #0b0b0d 100%);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 18px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 28px 24px;
+      color: #f3f4f6;
+      box-shadow: 0 22px 60px rgba(0, 0, 0, 0.75);
+      -webkit-app-region: drag;
+    }
+    .logo-ring-wrap {
+      position: relative;
+      width: 96px;
+      height: 96px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 22px;
+    }
+    .logo-ring {
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      border: 3px solid rgba(229, 9, 20, 0.16);
+      border-top-color: #E50914;
+      animation: spin 1.05s linear infinite;
+    }
+    .logo-core {
+      width: 72px;
+      height: 72px;
+      border-radius: 20px;
+      background: linear-gradient(135deg, #191a20 0%, #0e0e11 100%);
+      border: 1px solid rgba(229, 9, 20, 0.35);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 8px 24px rgba(229, 9, 20, 0.25);
+      animation: pulse 2.2s ease-in-out infinite;
+    }
+    .logo-c {
+      font-size: 38px;
+      font-weight: 900;
+      color: #E50914;
+      letter-spacing: -1px;
+      line-height: 1;
+    }
+    .brand {
+      font-size: 18px;
+      font-weight: 800;
+      letter-spacing: 3px;
+      color: #ffffff;
+      margin-bottom: 8px;
+    }
+    .status {
+      font-size: 12.5px;
+      font-weight: 500;
+      color: #9ca3af;
+      text-align: center;
+      min-height: 18px;
+    }
+    .quote {
+      margin-top: 22px;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.4px;
+      color: rgba(255, 255, 255, 0.35);
+      text-transform: uppercase;
+    }
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+    @keyframes pulse {
+      0%, 100% { transform: scale(1); }
+      50% { transform: scale(1.04); }
+    }
+  </style>
+</head>
+<body>
+  <div class="splash-card">
+    <div class="logo-ring-wrap">
+      <div class="logo-ring"></div>
+      <div class="logo-core">
+        <span class="logo-c">C</span>
+      </div>
+    </div>
+    <div class="brand">CINE LAR</div>
+    <div id="status-text" class="status">Iniciando Cine Lar Desktop...</div>
+    <div class="quote">Cinema Residencial &amp; Smart TV</div>
+  </div>
+  <script>
+    if (window.splashAPI && window.splashAPI.onStatus) {
+      window.splashAPI.onStatus((msg) => {
+        const el = document.getElementById('status-text');
+        if (el && msg) el.textContent = msg;
+      });
+    }
+  </script>
+</body>
+</html>

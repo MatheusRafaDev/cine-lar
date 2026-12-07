@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Header, NAV_ITEMS, ONLINE_NAV_ITEMS, OFFLINE_NAV_ITEMS } from './components/Header';
+import { DesktopTitlebar } from './components/DesktopTitlebar';
 const MovieDetailsModal = lazy(() => import('./components/MovieDetailsModal').then(m => ({ default: m.MovieDetailsModal })));
 const CinemaPlayer = lazy(() => import('./components/CinemaPlayer').then(m => ({ default: m.CinemaPlayer })));
 const HomeView = lazy(() => import('./views/HomeView').then(m => ({ default: m.HomeView })));
@@ -72,6 +73,30 @@ export function App() {
   const [isHomeLoading, setIsHomeLoading] = useState(true);
   const [isMoviesLoading, setIsMoviesLoading] = useState(false);
   const [isSeriesLoading, setIsSeriesLoading] = useState(false);
+  const [gridColumns, setGridColumns] = useState(() => {
+    if (typeof window === 'undefined') return 8;
+    const w = window.innerWidth;
+    if (w >= 2500) return 9;
+    if (w >= 1750) return 8;
+    if (w >= 1400) return 7;
+    if (w >= 1100) return 6;
+    if (w >= 850) return 5;
+    return 4;
+  });
+
+  useEffect(() => {
+    const computeCols = () => {
+      const w = window.innerWidth;
+      if (w >= 2500) setGridColumns(9);
+      else if (w >= 1750) setGridColumns(8);
+      else if (w >= 1400) setGridColumns(7);
+      else if (w >= 1100) setGridColumns(6);
+      else if (w >= 850) setGridColumns(5);
+      else setGridColumns(4);
+    };
+    window.addEventListener('resize', computeCols, { passive: true });
+    return () => window.removeEventListener('resize', computeCols);
+  }, []);
   const toastTimerRef = useRef(null);
   const lastBackPressRef = useRef(0);
   const downloadsRequestInFlightRef = useRef(false);
@@ -311,15 +336,16 @@ export function App() {
     setServerStatus(isOnline ? 'online' : 'offline');
     if (!isOnline) return false;
 
-    // Apenas busca o catálogo se ainda estiver vazio, evitando recarregar a tela do nada
-    if (activeTab === 'home') {
-      if (!genreSections.length || !trendingMovies.length) {
-        await loadHomeCatalog();
-      }
-      syncFavoritesWithServer().then(favs => {
-        if (favs?.length) setFavorites(favs);
-      }).catch(() => {});
-    } else if (activeTab === 'movies') {
+    // Carrega o catalogo inicial se estava vazio (ex: iniciou offline e reconectou depois)
+    if (!genreSections.length || !trendingMovies.length) {
+      await loadHomeCatalog();
+      try { prefetchCatalogs(); } catch (_) {}
+    }
+    syncFavoritesWithServer().then(favs => {
+      if (favs?.length) setFavorites(favs);
+    }).catch(() => {});
+
+    if (activeTab === 'movies') {
       if (!genreSections.length) {
         setIsMoviesLoading(true);
         setLoadedAllMovies(false);
@@ -330,12 +356,12 @@ export function App() {
         setLoadedAllSeries(false);
       }
     } else if (activeTab === 'local') {
-      refreshLocalLibrary();
+      refreshLocalLibrary(true);
     } else if (activeTab === 'downloads') {
       refreshDownloadsInfo();
     }
     return true;
-  }, [activeTab, genreSections.length, trendingMovies.length, seriesGenreSections.length, loadHomeCatalog, refreshLocalLibrary, refreshDownloadsInfo]);
+  }, [activeTab, genreSections.length, trendingMovies.length, loadHomeCatalog, refreshLocalLibrary, refreshDownloadsInfo]);
 
   const activeDownloadsCount = useMemo(() => {
     return (downloads || []).filter(d => {
@@ -477,9 +503,9 @@ export function App() {
     ];
   }, [serverStatus]);
 
-  // Seções e linhas em grid full-page (8 colunas) para a visualização Local
+  // Seções e linhas em grid full-page responsivo para a visualização Local
   const localGridRows = useMemo(() => {
-    const COL_COUNT = 8;
+    const COL_COUNT = gridColumns;
     const isStrictDriveMovie = (m) => {
       if (!m) return false;
       const p = String(m.filePath || m.videoPath || '').toLowerCase();
@@ -576,11 +602,11 @@ export function App() {
       });
     }
     return rows;
-  }, [localLibrary, localFilterId, driveMovies, serverStatus]);
+  }, [localLibrary, localFilterId, driveMovies, serverStatus, gridColumns]);
 
-  // Seções e linhas em grade full-page (8 colunas) para a visualização de Favoritos
+  // Seções e linhas em grade full-page responsivo para a visualização de Favoritos
   const favoritesGridRows = useMemo(() => {
-    const COL_COUNT = 8;
+    const COL_COUNT = gridColumns;
     if (!favorites || favorites.length === 0) return [];
     const rows = [];
     for (let i = 0; i < favorites.length; i += COL_COUNT) {
@@ -591,7 +617,7 @@ export function App() {
       });
     }
     return rows;
-  }, [favorites]);
+  }, [favorites, gridColumns]);
 
   // Mapeamento otimizado de filmes locais (D:\Filmes) e nuvem (Google Drive) para marcar badges nos cards
   const localMatchMap = useMemo(() => {
@@ -1230,8 +1256,8 @@ export function App() {
       setDownloads(prev => {
         const next = prev.filter(d => String(d.infoHash || d.id || '').toLowerCase() !== normId);
         if (activeTab === 'downloads') {
-          nav.setRowIndex?.(r => Math.max(0, Math.min(r, next.length - 1)));
-          nav.setColIndex?.(0);
+          navRef.current?.setRowIndex?.(r => Math.max(0, Math.min(r, next.length - 1)));
+          navRef.current?.setColIndex?.(0);
         }
         return next;
       });
@@ -1253,8 +1279,8 @@ export function App() {
           return next;
         });
         if (activeTab === 'downloads') {
-          nav.setRowIndex?.(Math.max(0, removedIndex));
-          nav.setColIndex?.(0);
+          navRef.current?.setRowIndex?.(Math.max(0, removedIndex));
+          navRef.current?.setColIndex?.(0);
         }
       }
       showToast(result?.error || 'Não foi possível remover o download.');
@@ -1287,8 +1313,6 @@ export function App() {
       return;
     }
 
-    setConfirmDeleteMode(false);
-    setQuickMenuMovie(null);
     setSelectedMovie(null);
     const displayTitle = target.title || target.cleanName || matchedLocal?.title || 'Arquivo';
     const tImdb = String(target.imdbId || target.id || '').toLowerCase().trim();
@@ -1308,7 +1332,7 @@ export function App() {
       : -1;
 
     removeLocalMovieFromState(matchedLocal ? { ...target, filePath: fPath } : target);
-    if (activeTab === 'local') nav.setColIndex?.(c => Math.max(0, c - 1));
+    if (activeTab === 'local') navRef.current?.setColIndex?.(c => Math.max(0, c - 1));
     if (dlId) {
       deletedDownloadIdsRef.current.add(normalizedDlId);
       setDownloads(prev => prev.filter(d => String(d.infoHash || d.id || '').toLowerCase() !== normalizedDlId));
@@ -1422,6 +1446,18 @@ export function App() {
     return serverStatus === 'offline' ? OFFLINE_NAV_ITEMS : ONLINE_NAV_ITEMS;
   }, [serverStatus]);
 
+  const handleSelectTabById = useCallback((tabId) => {
+    if (serverStatus === 'offline' && tabId !== 'local' && tabId !== 'settings') {
+      showToast('PC Desligado: Apenas Google Drive e Configurações disponíveis.');
+      return;
+    }
+    setActiveTab(tabId);
+    const idx = navItems.findIndex(i => i.id === tabId);
+    if (idx !== -1 && navRef.current) {
+      navRef.current.setHeaderIndex(idx);
+    }
+  }, [serverStatus, navItems, showToast]);
+
   // 4. Integração do Hook Espacial Ultra-Rápido
   const nav = useSpatialNav({
     isPlayerOpen: Boolean(activeStream),
@@ -1434,10 +1470,12 @@ export function App() {
     rowCount,
     getColCount,
     headerCount: navItems.length,
+    navItems,
     localFilterCount: serverStatus === 'offline' ? 0 : localFilters.length,
     modalItemsCount,
     searchActionRef: searchInputRef,
     onLongPress: handleLongPress,
+    onShortcutTab: handleSelectTabById,
     onTabChange: (newHeaderIdx) => {
       const item = navItems[newHeaderIdx];
       if (item && item.id !== activeTab) {
@@ -1538,9 +1576,6 @@ export function App() {
 
       if (zone === 'rows') {
         if (activeTab === 'settings') {
-          if (rowIndex === 1) {
-            setIsDriveConfigOpen(true);
-          }
           return;
         }
 
@@ -1548,10 +1583,15 @@ export function App() {
           const dl = downloads[rowIndex];
           if (dl) {
             const isDone = dl.status === 'completed' || (dl.progress && dl.progress >= 100);
+            const isError = dl.status === 'error' || dl.stage === 'error' || Boolean(dl.errorMessage);
+            const targetPath = String(dl.destinationPath || dl.savePath || '').toLowerCase();
+            const isDriveDl = dl.destination === 'drive' || targetPath.startsWith('g:\\') || targetPath.startsWith('g:/') || targetPath.includes('meu drive');
             if (colIndex === 0 || isPlayKey) {
               handlePlayMovieDirect(dl);
             } else if (!isDone && colIndex === 1) {
-              if (dl.isPaused || dl.status === 'paused') {
+              if (isDriveDl && isError) {
+                handleSwitchDownloadDestination(dl, 'local');
+              } else if (dl.isPaused || dl.status === 'paused') {
                 handleResumeDownload(dl);
               } else {
                 handlePauseDownload(dl);
@@ -1762,6 +1802,11 @@ export function App() {
   return (
     <Suspense fallback={null}>
     <div className="tv-app-root">
+      <DesktopTitlebar
+        serverStatus={serverStatus}
+        savePath={localLibrary?.savePath || 'D:\\Filmes'}
+        onNotify={showToast}
+      />
       <div style={hiddenUnderPlayerStyle}>
         <Header
           activeTab={activeTab}
@@ -1979,7 +2024,7 @@ export function App() {
                 focusedIndex={nav.rowIndex}
                 actionIndex={nav.colIndex}
                 serverStatus={serverStatus}
-                onOpenDriveConfig={() => setIsDriveConfigOpen(true)}
+                onOpenDriveConfig={handleNavigateToDriveSettings}
                 onRefreshLibrary={refreshLocalLibrary}
               />
             </motion.div>

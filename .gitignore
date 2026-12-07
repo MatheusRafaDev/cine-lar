@@ -9,6 +9,8 @@ node_modules/
 # Builds e pacotes compilados (gerados automaticamente pelo build-tv.ps1 e vite build)
 dist/
 react-tv-app/dist/
+electron-app/dist/
+D:/CineLar-Desktop/
 tizen-package/
 *.wgt
 .tizen-rds/

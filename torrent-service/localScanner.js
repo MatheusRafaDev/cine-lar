@@ -9,25 +9,34 @@ import { detectFranchise, detectSeries } from './organizer.js';
 import { fetchPtBrMetadata, searchPtBrMovie } from './tmdbHelper.js';
 
 // Localizar ffmpeg e ffprobe para suporte a reprodução e detecção precisa de metadados
+function resolveBinary(candidates) {
+    for (const p of candidates) {
+        if (!p) continue;
+        const isBareCommand = !p.includes('\\') && !p.includes('/');
+        if (isBareCommand) {
+            try {
+                execFileSync(p, ['-version'], { timeout: 1500, stdio: 'ignore' });
+                return p;
+            } catch {
+                continue;
+            }
+        }
+        if (fs.existsSync(p)) {
+            return p;
+        }
+    }
+    return null;
+}
+
 const FFMPEG_CANDIDATES = [
     process.env.FFMPEG_PATH,
     'C:\\ffmpeg\\bin\\ffmpeg.exe',
     path.join(path.dirname(fileURLToPath(import.meta.url)), 'bin', 'ffmpeg.exe'),
     'C:\\Program Files\\Jellyfin\\Server\\ffmpeg.exe',
     'ffmpeg'
-].filter(Boolean);
+];
 
-let RESOLVED_FFMPEG = null;
-for (const p of FFMPEG_CANDIDATES) {
-    if (p === 'ffmpeg') {
-        RESOLVED_FFMPEG = 'ffmpeg';
-        break;
-    }
-    if (fs.existsSync(p)) {
-        RESOLVED_FFMPEG = p;
-        break;
-    }
-}
+const RESOLVED_FFMPEG = resolveBinary(FFMPEG_CANDIDATES);
 
 const FFPROBE_CANDIDATES = [
     process.env.FFPROBE_PATH,
@@ -35,19 +44,9 @@ const FFPROBE_CANDIDATES = [
     path.join(path.dirname(fileURLToPath(import.meta.url)), 'bin', 'ffprobe.exe'),
     'C:\\Program Files\\Jellyfin\\Server\\ffprobe.exe',
     'ffprobe'
-].filter(Boolean);
+];
 
-let RESOLVED_FFPROBE = null;
-for (const p of FFPROBE_CANDIDATES) {
-    if (p === 'ffprobe') {
-        RESOLVED_FFPROBE = 'ffprobe';
-        break;
-    }
-    if (fs.existsSync(p)) {
-        RESOLVED_FFPROBE = p;
-        break;
-    }
-}
+const RESOLVED_FFPROBE = resolveBinary(FFPROBE_CANDIDATES);
 
 const mediaInfoCache = new Map();
 
@@ -320,6 +319,9 @@ export async function getLocalLibrary(savePath = 'D:\\filmes', force = false, do
                             sizeBytes: cached.file_size,
                             sizeFormatted: formatBytes(cached.file_size),
                             duration: cached.duration || 0,
+                            videoCodec: cached.video_codec || '',
+                            audioCodec: cached.audio_codec || '',
+                            isDirectPlayable: Boolean(cached.is_direct_playable),
                             filePath: cached.file_path,
                             videoPath: cached.file_path,
                             srtPath: cached.srt_path || srtFile || null,
@@ -528,6 +530,9 @@ export async function getLocalLibrary(savePath = 'D:\\filmes', force = false, do
                     quality,
                     format: ext,
                     duration: vidDuration,
+                    videoCodec: mediaInfo.videoCodec || '',
+                    audioCodec: mediaInfo.audioCodec || '',
+                    isDirectPlayable: Boolean(mediaInfo.isDirectPlayable),
                     hasSubtitle: Boolean(srtFile),
                     srtPath: srtFile || '',
                     franchise: franchise ? franchise.name : null,
@@ -636,19 +641,6 @@ export function streamLocalVideo(filePath, req, res) {
     const mediaInfo = getMediaInfo(targetFile);
     const duration = mediaInfo.duration;
 
-    // Trata requisições HEAD (verificação de mime/range pelo navegador)
-    if (req.method === 'HEAD') {
-        res.writeHead(200, {
-            'Content-Type': 'video/mp4',
-            'Accept-Ranges': 'bytes',
-            'Content-Length': total,
-            'X-Media-Duration': String(duration),
-            'Access-Control-Expose-Headers': 'Content-Range, Accept-Ranges, Content-Length, X-Media-Duration'
-        });
-        res.end();
-        return;
-    }
-
     const urlObj = new URL(req.url, 'http://localhost:8085');
     const isTranscode = urlObj.searchParams.get('transcode') === '1';
     const startTimeParam = parseFloat(urlObj.searchParams.get('startTime') || urlObj.searchParams.get('t') || 0);
@@ -657,6 +649,21 @@ export function streamLocalVideo(filePath, req, res) {
     // Tizen/Chromium HTML5 <video> exige container MP4 (enableMkvProgressive = false):
     // sempre remuxa MKV/AVI/TS ou audio AC3/EAC3 em tempo real com -c:v copy (zero perda de qualidade e <1% CPU)
     const needsFfmpegRemux = Boolean(RESOLVED_FFMPEG && (isMkvOrNonMp4 || isTranscode || !mediaInfo.isDirectPlayable || startTimeParam > 0));
+
+    // Trata requisições HEAD (verificação de mime/range pelo navegador)
+    if (req.method === 'HEAD') {
+        res.writeHead(200, {
+            'Content-Type': 'video/mp4',
+            'Accept-Ranges': needsFfmpegRemux ? 'none' : 'bytes',
+            'Content-Length': total,
+            'X-Media-Duration': String(duration),
+            'X-Stream-Mode': needsFfmpegRemux ? 'remux' : 'direct',
+            'X-FFmpeg-Available': RESOLVED_FFMPEG ? '1' : '0',
+            'Access-Control-Expose-Headers': 'Content-Range, Accept-Ranges, Content-Length, X-Media-Duration, X-Stream-Mode, X-FFmpeg-Available'
+        });
+        res.end();
+        return;
+    }
 
     if (needsFfmpegRemux) {
         console.log(`[LocalStream] Remuxando vídeo com FFmpeg "${path.basename(targetFile)}" (start: ${startTimeParam}s, video: ${mediaInfo.videoCodec || 'h264'}, audio: ${mediaInfo.audioCodec || 'aac'})`);
@@ -808,6 +815,19 @@ export function streamLocalVideo(filePath, req, res) {
             res.end();
         });
     }
+}
+
+export function getCachedLocalMovies(savePath = null) {
+    if (savePath) {
+        return localCachesByPath.get(path.resolve(savePath).toLowerCase())?.cache || [];
+    }
+    const all = [];
+    for (const entry of localCachesByPath.values()) {
+        if (entry && Array.isArray(entry.cache)) {
+            all.push(...entry.cache);
+        }
+    }
+    return all;
 }
 
 export function invalidateLocalCache(savePath = null) {

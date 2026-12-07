@@ -3769,3 +3769,155 @@ video::cue {
   left: 64px;
 }
 
+/* ==========================================================================
+   DESKTOP ELECTRON TITLEBAR (ESTILO DISCORD)
+   ========================================================================== */
+body.electron-app {
+  --electron-titlebar-h: 32px;
+}
+
+body.electron-app .tv-header {
+  top: var(--electron-titlebar-h, 32px);
+}
+
+body.electron-app .tv-main-content {
+  padding-top: var(--electron-titlebar-h, 32px);
+}
+
+body.electron-app .tv-modal-backdrop,
+body.electron-app .tv-player-wrap {
+  top: var(--electron-titlebar-h, 32px);
+  height: calc(100vh - var(--electron-titlebar-h, 32px));
+}
+
+body.electron-app .tv-modal-container {
+  height: calc(100vh - var(--electron-titlebar-h, 32px));
+  max-height: calc(100vh - var(--electron-titlebar-h, 32px));
+}
+
+.cl-titlebar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 32px;
+  background: #060606;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-left: 12px;
+  z-index: 99999;
+  user-select: none;
+  -webkit-app-region: drag;
+}
+
+.cl-titlebar-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.cl-titlebar-brand {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.cl-titlebar-mark {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: linear-gradient(135deg, #E50914 0%, #B20710 100%);
+  color: #FFFFFF;
+  font-size: 9px;
+  font-weight: 900;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  letter-spacing: -0.3px;
+  box-shadow: 0 2px 6px rgba(229, 9, 20, 0.45);
+}
+
+.cl-titlebar-name {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  color: #E5E7EB;
+}
+
+.cl-titlebar-pill {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.7px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(88, 101, 242, 0.22);
+  color: #A5B4FC;
+}
+
+.cl-titlebar-network-chip {
+  -webkit-app-region: no-drag;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #CBD5E1;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.cl-titlebar-network-chip:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #FFFFFF;
+}
+
+.cl-titlebar-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #F59E0B;
+}
+
+.cl-titlebar-dot.online {
+  background: #23A55A;
+}
+
+.cl-titlebar-dot.offline {
+  background: #F23F43;
+}
+
+.cl-titlebar-controls {
+  display: flex;
+  align-items: stretch;
+  height: 32px;
+  -webkit-app-region: no-drag;
+}
+
+.cl-win-btn {
+  width: 44px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #B5BAC1;
+  background: transparent;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.cl-win-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #FFFFFF;
+}
+
+.cl-win-btn.cl-win-close:hover {
+  background: #DA373C;
+  color: #FFFFFF;
+}
+
