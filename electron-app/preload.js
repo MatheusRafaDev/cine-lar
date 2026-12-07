@@ -27,5 +27,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openPath: (targetPath) => ipcRenderer.invoke('app:openPath', targetPath),
   openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
   copyText: (text) => ipcRenderer.invoke('app:copyText', text),
-  restartBackend: () => ipcRenderer.invoke('app:restartBackend')
+  restartBackend: () => ipcRenderer.invoke('app:restartBackend'),
+  quitApp: () => ipcRenderer.invoke('app:quit')
 });

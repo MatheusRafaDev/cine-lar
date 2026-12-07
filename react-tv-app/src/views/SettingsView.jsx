@@ -4,8 +4,6 @@ import {
   getServerStatus,
   getStoredServerIp,
   setStoredServerIp,
-  getStoredApiToken,
-  setStoredApiToken,
   rescanLocalLibrary,
   getDriveConfig,
   setDriveConfig,
@@ -17,11 +15,11 @@ import {
 } from '../services/api';
 
 const SETTINGS_CATEGORIES = [
-  { id: 'server', label: 'Servidor & Rede', icon: 'dns', desc: 'Conexão e IP do PC' },
-  { id: 'drive', label: 'Google Drive', icon: 'cloud', desc: 'Nuvem e streaming offline' },
-  { id: 'storage', label: 'Armazenamento', icon: 'storage', desc: 'Discos D:\\ e G:\\' },
-  { id: 'data', label: 'Dados & Cache', icon: 'cleaning_services', desc: 'Histórico e memória' },
-  { id: 'about', label: 'Sobre o Sistema', icon: 'info', desc: 'Versão e atalhos da TV' }
+  { id: 'server', label: 'Geral', icon: 'tune', desc: 'Aplicativo e biblioteca' },
+  { id: 'drive', label: 'Google Drive', icon: 'cloud', desc: 'Filmes na nuvem' },
+  { id: 'storage', label: 'Armazenamento', icon: 'storage', desc: 'Espaço nos discos' },
+  { id: 'data', label: 'Dados & Cache', icon: 'cleaning_services', desc: 'Histórico e cache' },
+  { id: 'about', label: 'Sobre', icon: 'info', desc: 'Versão e atalhos' }
 ];
 
 export function SettingsView({
@@ -34,8 +32,7 @@ export function SettingsView({
 }) {
   const [selectedCategory, setSelectedCategory] = useState(0);
   const [serverIp, setServerIp] = useState(() => getStoredServerIp() || '');
-  const [apiToken, setApiToken] = useState(() => getStoredApiToken());
-  const [isEditingIp, setIsEditingIp] = useState(false);
+  const [showManualIp, setShowManualIp] = useState(false);
   const [detailedStatus, setDetailedStatus] = useState(null);
   const [storageData, setStorageData] = useState(null);
   const [driveConfig, setDriveConfigState] = useState(() => getDriveConfig());
@@ -45,10 +42,8 @@ export function SettingsView({
   const [isTestingConnection, setIsTestingConnection] = useState(false);
   const [isRescanning, setIsRescanning] = useState(false);
   const isElectron = typeof window !== 'undefined' && Boolean(window.electronAPI?.isElectron);
-  const [desktopSettings, setDesktopSettings] = useState({ minimizeToTray: true, openAtLogin: false, autoUpdateGit: true });
+  const [desktopSettings, setDesktopSettings] = useState({ minimizeToTray: true, openAtLogin: false });
   const [appInfo, setAppInfo] = useState(null);
-  const [gitStatus, setGitStatus] = useState(null);
-  const [isSyncingGit, setIsSyncingGit] = useState(false);
 
   const categoryRefs = useRef([]);
   const actionRefs = useRef([]);
@@ -75,14 +70,6 @@ export function SettingsView({
     if (isElectron) {
       window.electronAPI?.getSettings?.().then(s => { if (s) setDesktopSettings(s); }).catch(() => {});
       window.electronAPI?.getAppInfo?.().then(info => { if (info) setAppInfo(info); }).catch(() => {});
-      window.electronAPI?.getGitStatus?.().then(gs => { if (gs) setGitStatus(gs); }).catch(() => {});
-      const unsub = window.electronAPI?.onGitStatus?.((gs) => {
-        if (gs) {
-          setGitStatus(gs);
-          setIsSyncingGit(gs.state === 'checking' || gs.state === 'syncing');
-        }
-      });
-      return () => { if (typeof unsub === 'function') unsub(); };
     }
   }, [serverStatus, isElectron]);
 
@@ -99,40 +86,36 @@ export function SettingsView({
     try {
       const saved = await window.electronAPI.setSettings(next);
       if (saved) setDesktopSettings(saved);
-      showToast('Preferência desktop atualizada!');
+      showToast('Preferência atualizada!');
     } catch (_) {}
   };
 
-  const handleSyncGitNow = async () => {
-    if (!isElectron || !window.electronAPI?.syncGitNow || isSyncingGit) return;
-    setIsSyncingGit(true);
-    showToast('Verificando atualizações no GitHub...');
-    try {
-      const res = await window.electronAPI.syncGitNow();
-      if (res) {
-        setGitStatus(res);
-        showToast(res.message || 'Sincronização com o Git concluída!');
-      }
-    } catch (err) {
-      showToast(`Erro na sincronização Git: ${err.message}`);
-    } finally {
-      setIsSyncingGit(false);
+  const handleQuitApp = async () => {
+    if (isElectron && window.electronAPI?.quitApp) {
+      await window.electronAPI.quitApp();
+      return;
     }
+    try {
+      if (typeof window !== 'undefined' && window.tizen?.application) {
+        window.tizen.application.getCurrentApplication().exit();
+        return;
+      }
+      window.close();
+    } catch (_) {}
+    showToast('Você já pode fechar esta aba do navegador.');
   };
 
   const handleTestConnection = async () => {
     setIsTestingConnection(true);
-    const start = Date.now();
     try {
       const isOnline = await getServerStatus();
-      const latency = Date.now() - start;
       if (isOnline) {
-        showToast(`PC Conectado com sucesso! Latência: ${latency}ms`);
+        showToast('Conexão funcionando normalmente!');
       } else {
-        showToast('Não foi possível conectar ao PC. Verifique se o servidor está rodando.');
+        showToast('Não foi possível conectar. Verifique se o Cine Lar está ativo.');
       }
     } catch (_) {
-      showToast('Erro ao testar conexão com o servidor local.');
+      showToast('Erro ao testar conexão.');
     } finally {
       setIsTestingConnection(false);
     }
@@ -140,14 +123,9 @@ export function SettingsView({
 
   const handleSaveIp = () => {
     setStoredServerIp(serverIp);
-    setIsEditingIp(false);
-    showToast(serverIp ? `IP do servidor atualizado para: ${serverIp}` : 'IP redefinido para detecção automática');
+    setShowManualIp(false);
+    showToast(serverIp ? 'Endereço atualizado!' : 'Detecção automática restaurada');
     handleTestConnection();
-  };
-
-  const handleSaveApiToken = () => {
-    setStoredApiToken(apiToken);
-    showToast(apiToken.trim() ? 'Token de acesso salvo neste dispositivo.' : 'Token local removido.');
   };
 
   const handleRescan = async () => {
@@ -247,7 +225,7 @@ export function SettingsView({
       {/* Cabeçalho da Página */}
       <div className="tv-page-header" style={{ padding: '0 54px 20px 54px' }}>
         <div className="tv-page-header-row">
-          <h1 className="tv-page-title">Configurações do Sistema</h1>
+          <h1 className="tv-page-title">Configurações</h1>
           <span
             className="tv-badge-pill"
             style={{
@@ -257,13 +235,13 @@ export function SettingsView({
             }}
           >
             <span className="material-icons" style={{ fontSize: '14px', marginRight: '4px' }}>
-              {serverStatus === 'online' ? 'desktop_windows' : 'cloud'}
+              {serverStatus === 'online' ? 'check_circle' : 'cloud'}
             </span>
-            <span>{serverStatus === 'online' ? 'PC Conectado: Modo Total' : 'PC Desligado: Acesso via Nuvem'}</span>
+            <span>{serverStatus === 'online' ? 'Conectado' : 'Modo Nuvem'}</span>
           </span>
         </div>
         <p style={{ color: 'var(--text-muted)', fontSize: '14px', margin: 0 }}>
-          Gerencie a conexão com seu computador, pastas locais, sincronização com o Google Drive e armazenamento.
+          Ajuste sua biblioteca, espaço em disco e preferências do aplicativo.
         </p>
       </div>
 
@@ -335,6 +313,38 @@ export function SettingsView({
               </button>
             );
           })}
+
+          <div style={{ marginTop: '14px', paddingTop: '14px', borderTop: '1px solid rgba(255, 255, 255, 0.08)' }}>
+            <button
+              type="button"
+              className="tv-settings-cat-btn"
+              onClick={handleQuitApp}
+              style={{
+                width: '100%',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '14px',
+                padding: '15px 20px',
+                borderRadius: '14px',
+                background: 'rgba(229, 9, 20, 0.14)',
+                border: '1px solid rgba(229, 9, 20, 0.35)',
+                color: '#fca5a5',
+                cursor: 'pointer',
+                textAlign: 'left',
+                transition: 'all 0.2s ease'
+              }}
+            >
+              <span className="material-icons" style={{ fontSize: '22px', color: '#E50914' }}>
+                power_settings_new
+              </span>
+              <div>
+                <div style={{ fontSize: '15px', fontWeight: 700, color: '#FFFFFF' }}>Sair do Cine Lar</div>
+                <div style={{ fontSize: '12px', color: 'rgba(252, 165, 165, 0.85)', marginTop: '2px' }}>
+                  Encerra o aplicativo por completo
+                </div>
+              </div>
+            </button>
+          </div>
         </div>
 
         {/* 2. Painel Principal de Configurações da Categoria */}
@@ -349,100 +359,142 @@ export function SettingsView({
             minHeight: '460px'
           }}
         >
-          {/* Categoria 1: Servidor & Conexão */}
+          {/* Categoria 1: Geral */}
           {activeCat.id === 'server' && (
             <div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '24px' }}>
-                <span className="material-icons" style={{ fontSize: '32px', color: '#E50914' }}>dns</span>
+                <span className="material-icons" style={{ fontSize: '32px', color: '#E50914' }}>tune</span>
                 <div>
-                  <h2 style={{ fontSize: '20px', fontWeight: 800, margin: 0 }}>Servidor Local & Rede</h2>
+                  <h2 style={{ fontSize: '20px', fontWeight: 800, margin: 0 }}>Geral & Biblioteca</h2>
                   <p style={{ fontSize: '13px', color: 'var(--text-muted)', margin: '4px 0 0 0' }}>
-                    Comunicação entre a Smart TV e o serviço de streaming em execução no seu computador.
+                    Preferências do aplicativo e gerenciamento da sua pasta de filmes.
                   </p>
                 </div>
               </div>
 
-              {/* Status Card */}
-              <div
-                style={{
-                  background: 'rgba(255, 255, 255, 0.04)',
-                  padding: '20px',
-                  borderRadius: '14px',
-                  marginBottom: '20px',
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(3, 1fr)',
-                  gap: '16px'
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: '12px', color: 'var(--text-subtle)', fontWeight: 600 }}>ESTADO DO PC</div>
-                  <div style={{ fontSize: '18px', fontWeight: 800, color: serverStatus === 'online' ? '#4ade80' : '#8AB4F8', marginTop: '4px' }}>
-                    {serverStatus === 'online' ? 'Ligado & Online' : 'Desligado (Modo Nuvem)'}
+              {isElectron && (
+                <div style={{ background: 'rgba(255, 255, 255, 0.04)', padding: '20px', borderRadius: '14px', marginBottom: '16px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                  <div style={{ fontSize: '15px', fontWeight: 700, color: '#FFFFFF' }}>Aplicativo no Windows</div>
+                  <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="tv-btn tv-btn-secondary"
+                      onClick={() => handleToggleDesktopSetting('minimizeToTray')}
+                      style={{ padding: '10px 16px', borderRadius: '10px', fontWeight: 600, fontSize: '13px', background: desktopSettings.minimizeToTray ? 'rgba(34, 197, 94, 0.2)' : 'rgba(255,255,255,0.08)' }}
+                    >
+                      <span className="material-icons" style={{ fontSize: '18px', color: desktopSettings.minimizeToTray ? '#4ade80' : '#94a3b8' }}>
+                        {desktopSettings.minimizeToTray ? 'check_box' : 'check_box_outline_blank'}
+                      </span>
+                      <span>Minimizar para bandeja ao fechar</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="tv-btn tv-btn-secondary"
+                      onClick={() => handleToggleDesktopSetting('openAtLogin')}
+                      style={{ padding: '10px 16px', borderRadius: '10px', fontWeight: 600, fontSize: '13px', background: desktopSettings.openAtLogin ? 'rgba(34, 197, 94, 0.2)' : 'rgba(255,255,255,0.08)' }}
+                    >
+                      <span className="material-icons" style={{ fontSize: '18px', color: desktopSettings.openAtLogin ? '#4ade80' : '#94a3b8' }}>
+                        {desktopSettings.openAtLogin ? 'check_box' : 'check_box_outline_blank'}
+                      </span>
+                      <span>Iniciar com o Windows</span>
+                    </button>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', paddingTop: '6px' }}>
+                    <button
+                      type="button"
+                      className="tv-btn tv-btn-secondary"
+                      onClick={() => window.electronAPI.openPath(detailedStatus?.savePath || 'D:\\Filmes')}
+                      style={{ padding: '10px 18px', borderRadius: '10px', fontWeight: 700, fontSize: '13px' }}
+                    >
+                      <span className="material-icons" style={{ fontSize: '17px' }}>folder_open</span>
+                      <span>Abrir Pasta de Filmes</span>
+                    </button>
+                    {(detailedStatus?.localIp || appInfo?.localIp) && (
+                      <button
+                        type="button"
+                        className="tv-btn tv-btn-secondary"
+                        onClick={() => {
+                          const url = `http://${detailedStatus?.localIp || appInfo?.localIp}:${detailedStatus?.port || 8085}`;
+                          window.electronAPI?.copyText?.(url);
+                          showToast('Link para abrir na Smart TV copiado!');
+                        }}
+                        style={{ padding: '10px 18px', borderRadius: '10px', fontWeight: 700, fontSize: '13px' }}
+                      >
+                        <span className="material-icons" style={{ fontSize: '17px' }}>tv</span>
+                        <span>Copiar Link para Smart TV</span>
+                      </button>
+                    )}
                   </div>
                 </div>
-                <div>
-                  <div style={{ fontSize: '12px', color: 'var(--text-subtle)', fontWeight: 600 }}>PORTA PADRÃO</div>
-                  <div style={{ fontSize: '18px', fontWeight: 800, color: '#FFFFFF', marginTop: '4px' }}>
-                    8085 (HTTP / Stream)
+              )}
+
+              {!isElectron && (
+                <div style={{ background: 'rgba(255, 255, 255, 0.04)', padding: '20px', borderRadius: '14px', marginBottom: '16px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+                    <div>
+                      <div style={{ fontSize: '15px', fontWeight: 700, color: '#FFFFFF' }}>Conexão com o Computador</div>
+                      <div style={{ fontSize: '13px', color: 'var(--text-muted)', marginTop: '2px' }}>
+                        {serverStatus === 'online' ? 'Conectado automaticamente.' : 'Computador offline. Exibindo arquivos na nuvem.'}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="tv-btn tv-btn-secondary"
+                        onClick={handleTestConnection}
+                        disabled={isTestingConnection}
+                        style={{ padding: '10px 18px', borderRadius: '10px', fontWeight: 700 }}
+                      >
+                        {isTestingConnection ? 'Testando...' : 'Testar Conexão'}
+                      </button>
+                      <button
+                        type="button"
+                        className="tv-btn tv-btn-secondary"
+                        onClick={() => setShowManualIp(prev => !prev)}
+                        style={{ padding: '10px 18px', borderRadius: '10px', fontWeight: 600 }}
+                      >
+                        {showManualIp ? 'Ocultar Avançado' : 'Configuração Avançada'}
+                      </button>
+                    </div>
                   </div>
+
+                  {showManualIp && (
+                    <div style={{ display: 'flex', gap: '12px', alignItems: 'center', marginTop: '14px', paddingTop: '14px', borderTop: '1px solid rgba(255, 255, 255, 0.08)' }}>
+                      <input
+                        type="text"
+                        value={serverIp}
+                        onChange={e => setServerIp(e.target.value)}
+                        placeholder="Endereço manual do PC (opcional)"
+                        style={{
+                          flex: 1,
+                          padding: '12px 16px',
+                          background: 'rgba(0, 0, 0, 0.5)',
+                          border: '1px solid rgba(255, 255, 255, 0.2)',
+                          borderRadius: '10px',
+                          color: '#FFF',
+                          fontSize: '14px'
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="tv-btn tv-btn-primary"
+                        onClick={handleSaveIp}
+                        style={{ padding: '12px 20px', borderRadius: '10px', fontWeight: 700 }}
+                      >
+                        Salvar
+                      </button>
+                    </div>
+                  )}
                 </div>
+              )}
+
+              {/* Atualizar Biblioteca */}
+              <div style={{ background: 'rgba(255, 255, 255, 0.04)', padding: '20px', borderRadius: '14px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '16px' }}>
                 <div>
-                  <div style={{ fontSize: '12px', color: 'var(--text-subtle)', fontWeight: 600 }}>TORRENTS ATIVOS</div>
-                  <div style={{ fontSize: '18px', fontWeight: 800, color: '#FFFFFF', marginTop: '4px' }}>
-                    {detailedStatus?.activeTorrents || 0} transferências
-                  </div>
-                </div>
-              </div>
-
-              {/* Configuração de IP do Servidor */}
-              <div style={{ background: 'rgba(255, 255, 255, 0.04)', padding: '20px', borderRadius: '14px', marginBottom: '20px' }}>
-                <label style={{ display: 'block', fontSize: '13px', fontWeight: 700, color: '#FFFFFF', marginBottom: '8px' }}>
-                  Endereço IP do Computador na Rede Local
-                </label>
-                <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
-                  <input
-                    type="text"
-                    value={serverIp}
-                    onChange={e => setServerIp(e.target.value)}
-                    placeholder="Ex: 192.168.15.5:8085 (ou deixe vazio para detecção automática)"
-                    style={{
-                      flex: 1,
-                      padding: '12px 16px',
-                      background: 'rgba(0, 0, 0, 0.5)',
-                      border: '1px solid rgba(255, 255, 255, 0.2)',
-                      borderRadius: '10px',
-                      color: '#FFF',
-                      fontSize: '14px'
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="tv-btn tv-btn-primary"
-                    onClick={handleSaveIp}
-                    style={{ padding: '12px 20px', borderRadius: '10px', fontWeight: 700 }}
-                  >
-                    Salvar IP
-                  </button>
-                  <button
-                    type="button"
-                    className="tv-btn tv-btn-secondary"
-                    onClick={handleTestConnection}
-                    disabled={isTestingConnection}
-                    style={{ padding: '12px 20px', borderRadius: '10px', fontWeight: 700 }}
-                  >
-                    {isTestingConnection ? 'Testando...' : 'Testar Conexão'}
-                  </button>
-                </div>
-              </div>
-
-
-
-              {/* Re-escanear Biblioteca */}
-              <div style={{ background: 'rgba(255, 255, 255, 0.04)', padding: '20px', borderRadius: '14px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <div>
-                  <div style={{ fontSize: '15px', fontWeight: 700, color: '#FFFFFF' }}>Re-indexar Arquivos Locais</div>
+                  <div style={{ fontSize: '15px', fontWeight: 700, color: '#FFFFFF' }}>Atualizar Biblioteca Local</div>
                   <div style={{ fontSize: '13px', color: 'var(--text-muted)', marginTop: '2px' }}>
-                    Atualiza instantaneamente os filmes e séries salvos na pasta D:\Filmes do PC.
+                    Busca novos filmes e séries adicionados na sua pasta local.
                   </div>
                 </div>
                 <button
@@ -453,19 +505,16 @@ export function SettingsView({
                   style={{ padding: '12px 24px', borderRadius: '10px', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '8px' }}
                 >
                   <span className="material-icons" style={{ fontSize: '18px' }}>sync</span>
-                  <span>{isRescanning ? 'Escaneando...' : 'Re-escanear Agora'}</span>
+                  <span>{isRescanning ? 'Atualizando...' : 'Atualizar Agora'}</span>
                 </button>
               </div>
 
-              {/* Organizador Inteligente de Pastas e Nomes */}
-              <div style={{ background: 'rgba(255, 255, 255, 0.04)', padding: '20px', borderRadius: '14px', marginTop: '16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              {/* Organizador de Pastas */}
+              <div style={{ background: 'rgba(255, 255, 255, 0.04)', padding: '20px', borderRadius: '14px', marginTop: '16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '16px' }}>
                 <div>
-                  <div style={{ fontSize: '15px', fontWeight: 700, color: '#FFFFFF', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <span>Organizador Inteligente de Pastas e Arquivos</span>
-                    <span style={{ fontSize: '11px', background: '#3b82f6', color: '#FFF', padding: '2px 8px', borderRadius: '6px', fontWeight: 600 }}>Kodi / Plex</span>
-                  </div>
+                  <div style={{ fontSize: '15px', fontWeight: 700, color: '#FFFFFF' }}>Organizar Pastas e Nomes</div>
                   <div style={{ fontSize: '13px', color: 'var(--text-muted)', marginTop: '4px' }}>
-                    Padroniza nomes para Nome (Ano), remove propagandas (.url, banners) e organiza arquivos soltos em D:\Filmes.
+                    Padroniza nomes de filmes e remove arquivos extras indesejados.
                   </div>
                 </div>
                 <button
@@ -479,111 +528,6 @@ export function SettingsView({
                   <span>{isOrganizing ? 'Organizando...' : 'Organizar Agora'}</span>
                 </button>
               </div>
-
-              {/* Acesso Smart TV & Aplicativo Desktop (Electron) */}
-              {(detailedStatus?.localIp || isElectron) && (
-                <div style={{ background: 'rgba(88, 101, 242, 0.08)', border: '1px solid rgba(88, 101, 242, 0.25)', padding: '20px', borderRadius: '14px', marginTop: '16px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
-                    <div>
-                      <div style={{ fontSize: '15px', fontWeight: 700, color: '#FFFFFF' }}>
-                        Acesso Rápido na Smart TV / Celular
-                      </div>
-                      <div style={{ fontSize: '13px', color: 'var(--text-muted)', marginTop: '2px' }}>
-                        Abra na TV: <strong style={{ color: '#93c5fd' }}>http://{detailedStatus?.localIp || appInfo?.localIp || 'localhost'}:{detailedStatus?.port || 8085}</strong>
-                      </div>
-                    </div>
-                    <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-                      <button
-                        type="button"
-                        className="tv-btn tv-btn-secondary"
-                        onClick={() => {
-                          const url = `http://${detailedStatus?.localIp || appInfo?.localIp || 'localhost'}:${detailedStatus?.port || 8085}`;
-                          if (isElectron && window.electronAPI?.copyText) {
-                            window.electronAPI.copyText(url);
-                          } else if (navigator.clipboard?.writeText) {
-                            navigator.clipboard.writeText(url).catch(() => {});
-                          }
-                          showToast(`Endereço copiado: ${url}`);
-                        }}
-                        style={{ padding: '10px 18px', borderRadius: '10px', fontWeight: 700, height: '42px', fontSize: '13px' }}
-                      >
-                        <span className="material-icons" style={{ fontSize: '17px' }}>content_copy</span>
-                        <span>Copiar URL da TV</span>
-                      </button>
-                      {isElectron && (
-                        <button
-                          type="button"
-                          className="tv-btn tv-btn-secondary"
-                          onClick={() => window.electronAPI.openPath(detailedStatus?.savePath || 'D:\\Filmes')}
-                          style={{ padding: '10px 18px', borderRadius: '10px', fontWeight: 700, height: '42px', fontSize: '13px' }}
-                        >
-                          <span className="material-icons" style={{ fontSize: '17px' }}>folder_open</span>
-                          <span>Abrir Pasta de Filmes</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {isElectron && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', paddingTop: '10px', borderTop: '1px solid rgba(255,255,255,0.08)' }}>
-                      <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
-                        <button
-                          type="button"
-                          className="tv-btn tv-btn-secondary"
-                          onClick={() => handleToggleDesktopSetting('minimizeToTray')}
-                          style={{ padding: '8px 16px', borderRadius: '10px', fontWeight: 600, height: '40px', fontSize: '13px', background: desktopSettings.minimizeToTray ? 'rgba(34, 197, 94, 0.2)' : 'rgba(255,255,255,0.08)' }}
-                        >
-                          <span className="material-icons" style={{ fontSize: '18px', color: desktopSettings.minimizeToTray ? '#4ade80' : '#94a3b8' }}>
-                            {desktopSettings.minimizeToTray ? 'check_box' : 'check_box_outline_blank'}
-                          </span>
-                          <span>Minimizar para bandeja ao fechar</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="tv-btn tv-btn-secondary"
-                          onClick={() => handleToggleDesktopSetting('openAtLogin')}
-                          style={{ padding: '8px 16px', borderRadius: '10px', fontWeight: 600, height: '40px', fontSize: '13px', background: desktopSettings.openAtLogin ? 'rgba(34, 197, 94, 0.2)' : 'rgba(255,255,255,0.08)' }}
-                        >
-                          <span className="material-icons" style={{ fontSize: '18px', color: desktopSettings.openAtLogin ? '#4ade80' : '#94a3b8' }}>
-                            {desktopSettings.openAtLogin ? 'check_box' : 'check_box_outline_blank'}
-                          </span>
-                          <span>Iniciar com o Windows</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="tv-btn tv-btn-secondary"
-                          onClick={() => handleToggleDesktopSetting('autoUpdateGit')}
-                          style={{ padding: '8px 16px', borderRadius: '10px', fontWeight: 600, height: '40px', fontSize: '13px', background: desktopSettings.autoUpdateGit !== false ? 'rgba(34, 197, 94, 0.2)' : 'rgba(255,255,255,0.08)' }}
-                        >
-                          <span className="material-icons" style={{ fontSize: '18px', color: desktopSettings.autoUpdateGit !== false ? '#4ade80' : '#94a3b8' }}>
-                            {desktopSettings.autoUpdateGit !== false ? 'check_box' : 'check_box_outline_blank'}
-                          </span>
-                          <span>Atualizar automaticamente via Git</span>
-                        </button>
-                      </div>
-
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap', background: 'rgba(0,0,0,0.28)', padding: '12px 14px', borderRadius: '10px' }}>
-                        <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>
-                          <div style={{ color: '#fff', fontWeight: 700, marginBottom: '2px' }}>
-                            Sincronização GitHub ({gitStatus?.branch || 'main'}{gitStatus?.shortSha ? ` @ ${gitStatus.shortSha}` : ''})
-                          </div>
-                          <div>{gitStatus?.message || 'Repositório pronto para atualizações automáticas.'}</div>
-                        </div>
-                        <button
-                          type="button"
-                          className="tv-btn tv-btn-primary"
-                          onClick={handleSyncGitNow}
-                          disabled={isSyncingGit}
-                          style={{ padding: '8px 16px', borderRadius: '10px', fontWeight: 700, height: '38px', fontSize: '12.5px' }}
-                        >
-                          <span className={`material-icons ${isSyncingGit ? 'tv-server-state-icon-checking' : ''}`} style={{ fontSize: '16px' }}>sync</span>
-                          <span>{isSyncingGit ? 'Sincronizando...' : 'Atualizar via Git Agora'}</span>
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
             </div>
           )}
 
@@ -825,35 +769,25 @@ export function SettingsView({
             </div>
           )}
 
-          {/* Categoria 5: Sobre o Sistema */}
+          {/* Categoria 5: Sobre */}
           {activeCat.id === 'about' && (
             <div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '24px' }}>
                 <span className="material-icons" style={{ fontSize: '32px', color: '#E50914' }}>info</span>
                 <div>
-                  <h2 style={{ fontSize: '20px', fontWeight: 800, margin: 0 }}>Sobre o Cine Lar TV</h2>
+                  <h2 style={{ fontSize: '20px', fontWeight: 800, margin: 0 }}>Sobre o Cine Lar</h2>
                   <p style={{ fontSize: '13px', color: 'var(--text-muted)', margin: '4px 0 0 0' }}>
-                    Informações do aplicativo e atalhos do controle remoto.
+                    Informações do aplicativo e atalhos rápidos.
                   </p>
                 </div>
               </div>
 
               {/* Informações da Versão */}
               <div style={{ background: 'rgba(255, 255, 255, 0.04)', padding: '20px', borderRadius: '14px', marginBottom: '20px' }}>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '14px', fontSize: '13px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '14px', fontSize: '14px' }}>
                   <div>
-                    <span style={{ color: 'var(--text-subtle)' }}>Versão do App: </span>
-                    <strong style={{ color: '#FFFFFF' }}>
-                      {isElectron ? `Cinelar Desktop v${appInfo?.version || '2.1.0'} (Electron)` : 'Cinelar TV v2.1.0 (Native Tizen)'}
-                    </strong>
-                  </div>
-                  <div>
-                    <span style={{ color: 'var(--text-subtle)' }}>Motor de Streaming: </span>
-                    <strong style={{ color: '#4ade80' }}>WebTorrent Engine + Direct HTTP</strong>
-                  </div>
-                  <div>
-                    <span style={{ color: 'var(--text-subtle)' }}>Plataforma: </span>
-                    <strong style={{ color: '#FFFFFF' }}>Samsung Smart TV (Tizen 5.5+) / Chrome</strong>
+                    <span style={{ color: 'var(--text-subtle)' }}>Aplicativo: </span>
+                    <strong style={{ color: '#FFFFFF' }}>Cine Lar v{appInfo?.version || '2.1.0'}</strong>
                   </div>
                   <div>
                     <span style={{ color: 'var(--text-subtle)' }}>Desenvolvedor: </span>
@@ -865,7 +799,7 @@ export function SettingsView({
               {/* Atalhos do Controle Remoto */}
               <div style={{ background: 'rgba(255, 255, 255, 0.04)', padding: '20px', borderRadius: '14px' }}>
                 <div style={{ fontSize: '14px', fontWeight: 700, color: '#FFFFFF', marginBottom: '12px' }}>
-                  Atalhos do Controle Remoto Samsung
+                  Atalhos de Navegação
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '12px', fontSize: '13px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -877,12 +811,12 @@ export function SettingsView({
                     <span style={{ color: 'var(--text-muted)' }}>Menu Rápido de Ações</span>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <span className="tv-badge-pill" style={{ background: 'rgba(255,255,255,0.1)', color: '#FFF' }}>Voltar</span>
+                    <span className="tv-badge-pill" style={{ background: 'rgba(255,255,255,0.1)', color: '#FFF' }}>Voltar / Esc</span>
                     <span style={{ color: 'var(--text-muted)' }}>Fechar Modal / Voltar ao Topo</span>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <span className="tv-badge-pill" style={{ background: 'rgba(255,255,255,0.1)', color: '#FFF' }}>Play / Pause</span>
-                    <span style={{ color: 'var(--text-muted)' }}>Pausar / Retomar Imediato</span>
+                    <span className="material-icons" style={{ fontSize: '18px', color: '#E50914' }}>play_arrow</span>
+                    <span style={{ color: 'var(--text-muted)' }}>Espaço / Play: Pausar ou Retomar</span>
                   </div>
                 </div>
               </div>

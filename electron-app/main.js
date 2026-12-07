@@ -486,27 +486,27 @@ function createMainWindow(serverOnline) {
   setTimeout(revealMain, 4500);
 }
 
+async function quitAppCleanly() {
+  isQuitting = true;
+  if (gitPeriodicTimer) {
+    clearInterval(gitPeriodicTimer);
+    gitPeriodicTimer = null;
+  }
+  await stopOwnedBackend();
+  app.quit();
+}
+
 function updateTrayMenu() {
   if (!tray || tray.isDestroyed()) return;
   const localIp = latestServerStatus?.localIp || getLocalIpAddress();
   const tvUrl = `http://${localIp}:${PORT}`;
-  const gitLabel = latestGitStatus.shortSha
-    ? `Git: ${latestGitStatus.branch || 'main'} @ ${latestGitStatus.shortSha}`
-    : 'Git: versão embarcada';
 
-  tray.setToolTip(`Cine Lar Desktop — Smart TV: ${tvUrl}`);
+  tray.setToolTip(`Cine Lar v${APP_VERSION}`);
 
   const menu = Menu.buildFromTemplate([
-    { label: `Cine Lar Desktop v${APP_VERSION}`, enabled: false },
-    { label: `TV / Rede: ${tvUrl}`, enabled: false },
-    { label: gitLabel, enabled: false },
+    { label: `Cine Lar v${APP_VERSION}`, enabled: false },
     { type: 'separator' },
     { label: 'Abrir Cine Lar', click: () => showMainWindow() },
-    { label: 'Abrir no Navegador', click: () => shell.openExternal(SERVER_LOCAL_URL) },
-    {
-      label: `Copiar Link da TV (${tvUrl})`,
-      click: () => clipboard.writeText(tvUrl)
-    },
     {
       label: 'Abrir Pasta de Filmes',
       click: () => {
@@ -514,15 +514,19 @@ function updateTrayMenu() {
         if (fs.existsSync(target)) shell.openPath(target);
       }
     },
+    {
+      label: 'Copiar Link da Smart TV',
+      click: () => clipboard.writeText(tvUrl)
+    },
     { type: 'separator' },
     {
-      label: 'Verificar Atualizações (Git)',
+      label: 'Verificar Atualizações',
       click: () => {
         runGitSync({ duringBoot: false, interactive: true, allowCloneFallback: true }).catch(() => {});
       }
     },
     {
-      label: 'Atualizar automaticamente via Git',
+      label: 'Atualização Automática',
       type: 'checkbox',
       checked: Boolean(desktopSettings.autoUpdateGit),
       click: (item) => {
@@ -556,7 +560,7 @@ function updateTrayMenu() {
     },
     { type: 'separator' },
     {
-      label: 'Reiniciar Servidor Local',
+      label: 'Reiniciar Servidor',
       click: async () => {
         await stopOwnedBackend();
         await ensureBackendRunning();
@@ -568,11 +572,8 @@ function updateTrayMenu() {
     },
     {
       label: 'Sair do Cine Lar',
-      click: async () => {
-        isQuitting = true;
-        if (gitPeriodicTimer) clearInterval(gitPeriodicTimer);
-        await stopOwnedBackend();
-        app.quit();
+      click: () => {
+        quitAppCleanly().catch(() => app.quit());
       }
     }
   ]);
@@ -685,6 +686,11 @@ function registerIpcHandlers() {
     const ok = await ensureBackendRunning();
     updateTrayMenu();
     return ok;
+  });
+
+  ipcMain.handle('app:quit', async () => {
+    await quitAppCleanly();
+    return true;
   });
 }
 
