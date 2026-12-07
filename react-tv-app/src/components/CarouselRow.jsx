@@ -49,51 +49,22 @@ function CarouselRowComponent({
     }
   }, [isRowFocused]);
 
-  // Suporte à roda do mouse no site: converte rolagem vertical (wheel) em horizontal do carrossel
-  const handleWheel = useCallback((e) => {
-    if (!trackRef.current) return;
-    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-      trackRef.current.scrollLeft += e.deltaY * 1.3;
-    } else if (Math.abs(e.deltaX) > 0) {
-      trackRef.current.scrollLeft += e.deltaX;
-    }
-  }, []);
-
-  // Drag-to-Scroll suave com o mouse
-  const isMouseDownRef = useRef(false);
-  const startXRef = useRef(0);
-  const scrollLeftRef = useRef(0);
-
-  const handleMouseDown = useCallback((e) => {
-    if (e.button !== 0 || !trackRef.current) return;
-    isMouseDownRef.current = true;
-    startXRef.current = e.pageX - trackRef.current.offsetLeft;
-    scrollLeftRef.current = trackRef.current.scrollLeft;
-  }, []);
-
-  const handleMouseMove = useCallback((e) => {
-    if (!isMouseDownRef.current || !trackRef.current) return;
-    const x = e.pageX - trackRef.current.offsetLeft;
-    const walk = (x - startXRef.current) * 1.4;
-    trackRef.current.scrollLeft = scrollLeftRef.current - walk;
-  }, []);
-
-  const handleMouseUpOrLeave = useCallback(() => {
-    isMouseDownRef.current = false;
-  }, []);
-
   // Navegação direta com botões de chevron para mouse/web
-  const handleScrollLeft = useCallback(() => {
-    if (!trackRef.current) return;
-    const amount = trackRef.current.clientWidth || 800;
-    trackRef.current.scrollBy({ left: -amount, behavior: 'smooth' });
+  const scrollTrackBy = useCallback((direction) => {
+    const el = trackRef.current;
+    if (!el) return;
+    const amount = Math.max(300, Math.round((el.clientWidth || 800) * 0.85));
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    el.scrollLeft = Math.max(0, Math.min(maxScroll, el.scrollLeft + direction * amount));
   }, []);
+
+  const handleScrollLeft = useCallback(() => {
+    scrollTrackBy(-1);
+  }, [scrollTrackBy]);
 
   const handleScrollRight = useCallback(() => {
-    if (!trackRef.current) return;
-    const amount = trackRef.current.clientWidth || 800;
-    trackRef.current.scrollBy({ left: amount, behavior: 'smooth' });
-  }, []);
+    scrollTrackBy(1);
+  }, [scrollTrackBy]);
 
   if (!movies || movies.length === 0) return null;
 
@@ -118,11 +89,6 @@ function CarouselRowComponent({
         <div
           ref={trackRef}
           className="tv-carousel-track"
-          onWheel={handleWheel}
-          onMouseDown={handleMouseDown}
-          onMouseMove={handleMouseMove}
-          onMouseUp={handleMouseUpOrLeave}
-          onMouseLeave={handleMouseUpOrLeave}
         >
           {movies.map((movie, idx) => {
             const isCardFocused = isRowFocused && focusedColIndex === idx;
