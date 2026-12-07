@@ -24,12 +24,13 @@ export function FranchisesView({
   onSelectFranchise,
   serverStatus = 'checking',
   isLoading = false,
-  onRetryConnection
+  onRetryConnection,
+  embeddedInHome = false
 }) {
   const isRowsFocused = activeZone === 'rows';
 
   return (
-    <div className="tv-view-container tv-franchises-view" style={{ paddingTop: '76px' }}>
+    <div className="tv-view-container tv-franchises-view" style={{ paddingTop: embeddedInHome ? '14px' : '76px' }}>
       <div className="tv-page-header" style={{ paddingBottom: '12px' }}>
         <div className="tv-page-header-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '16px' }}>
           <div>

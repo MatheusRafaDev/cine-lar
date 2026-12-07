@@ -4,6 +4,7 @@ import { Header, NAV_ITEMS, ONLINE_NAV_ITEMS, OFFLINE_NAV_ITEMS } from './compon
 import { DesktopTitlebar } from './components/DesktopTitlebar';
 const MovieDetailsModal = lazy(() => import('./components/MovieDetailsModal').then(m => ({ default: m.MovieDetailsModal })));
 const FranchiseModal = lazy(() => import('./components/FranchiseModal').then(m => ({ default: m.FranchiseModal })));
+const CastTvModal = lazy(() => import('./components/CastTvModal').then(m => ({ default: m.CastTvModal })));
 const CinemaPlayer = lazy(() => import('./components/CinemaPlayer').then(m => ({ default: m.CinemaPlayer })));
 const HomeView = lazy(() => import('./views/HomeView').then(m => ({ default: m.HomeView })));
 const MoviesView = lazy(() => import('./views/MoviesView').then(m => ({ default: m.MoviesView })));
@@ -43,12 +44,21 @@ import {
   deleteLocalFile,
   getServerStatus,
   prefetchCatalogs,
-  clearCatalogCache
+  clearCatalogCache,
+  pollTvWebReceiver
 } from './services/api';
 import { useSpatialNav } from './hooks/useSpatialNav';
 
+const HOME_SUBTABS = [
+  { id: 'all', label: 'Tudo', icon: 'home' },
+  { id: 'movies', label: 'Filmes', icon: 'movie' },
+  { id: 'series', label: 'Séries', icon: 'tv' },
+  { id: 'franchises', label: 'Franquias', icon: 'collections_bookmark' }
+];
+
 export function App() {
   const [activeTab, setActiveTab] = useState('home');
+  const [homeSubTab, setHomeSubTab] = useState('all');
   const [trendingMovies, setTrendingMovies] = useState([]);
   const [genreSections, setGenreSections] = useState([]);
   const [seriesGenreSections, setSeriesGenreSections] = useState([]);
@@ -77,6 +87,7 @@ export function App() {
   const [franchiseSearchQuery, setFranchiseSearchQuery] = useState('');
   const [franchiseCategory, setFranchiseCategory] = useState('Todas');
   const [activeStream, setActiveStream] = useState(null);
+  const [castModalMedia, setCastModalMedia] = useState(null);
   const [toastMessage, setToastMessage] = useState('');
   const [serverStatus, setServerStatus] = useState('checking');
   const [isHomeLoading, setIsHomeLoading] = useState(true);
@@ -117,9 +128,51 @@ export function App() {
     toastTimerRef.current = setTimeout(() => setToastMessage(''), 3500);
   }, []);
 
-  useEffect(() => () => {
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
   }, []);
+
+  // Quando aberto no navegador da Smart TV / Tizen, anuncia o receptor para receber filmes enviados do PC
+  useEffect(() => {
+    if (typeof window === 'undefined' || window.electronAPI?.isElectron) return;
+    const host = window.location.hostname || '';
+    if (host === 'localhost' || host === '127.0.0.1') return;
+    if (serverStatus !== 'online') return;
+
+    let clientId = '';
+    try {
+      clientId = localStorage.getItem('cinelar_tv_client_id') || '';
+      if (!clientId) {
+        clientId = `tvweb-${Math.random().toString(36).slice(2, 10)}`;
+        localStorage.setItem('cinelar_tv_client_id', clientId);
+      }
+    } catch (_) {
+      clientId = 'tvweb-default';
+    }
+    const label = window.tizen ? 'Samsung Smart TV (Cine Lar)' : 'Smart TV / Navegador';
+    let alive = true;
+    const tick = async () => {
+      const res = await pollTvWebReceiver(clientId, label);
+      if (!alive || !Array.isArray(res?.commands)) return;
+      for (const cmd of res.commands) {
+        if (cmd?.action === 'play' && cmd.streamConfig) {
+          setSelectedMovie(null);
+          setSelectedFranchise(null);
+          setActiveStream(cmd.streamConfig);
+        } else if (cmd?.action === 'stop') {
+          setActiveStream(null);
+        }
+      }
+    };
+    tick();
+    const timer = setInterval(tick, 2500);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [serverStatus]);
 
   const confirmAppExit = useCallback(() => {
     try {
@@ -263,9 +316,11 @@ export function App() {
     return () => { cancelled = true; };
   }, [refreshUserData, refreshLocalLibrary, loadHomeCatalog]);
 
-  // Lazy loading sob demanda para a aba Filmes
+  // Lazy loading sob demanda para Filmes (dentro de Início ou direto)
+  const effectiveContentTab = activeTab === 'home' ? (homeSubTab === 'all' ? 'home' : homeSubTab) : activeTab;
+
   useEffect(() => {
-    if (activeTab !== 'movies' || loadedAllMovies || serverStatus !== 'online') return;
+    if (effectiveContentTab !== 'movies' || loadedAllMovies || serverStatus !== 'online') return;
     let cancelled = false;
     setIsMoviesLoading(true);
     getGenres().then(async genres => {
@@ -288,11 +343,11 @@ export function App() {
       if (!cancelled) setIsMoviesLoading(false);
     });
     return () => { cancelled = true; };
-  }, [activeTab, loadedAllMovies, serverStatus]);
+  }, [effectiveContentTab, loadedAllMovies, serverStatus]);
 
-  // Lazy loading sob demanda para a aba Séries
+  // Lazy loading sob demanda para Séries (dentro de Início ou direto)
   useEffect(() => {
-    if (activeTab !== 'series' || loadedAllSeries || serverStatus !== 'online') return;
+    if (effectiveContentTab !== 'series' || loadedAllSeries || serverStatus !== 'online') return;
     let cancelled = false;
     setIsSeriesLoading(true);
     getGenres().then(async genres => {
@@ -315,7 +370,7 @@ export function App() {
       if (!cancelled) setIsSeriesLoading(false);
     });
     return () => { cancelled = true; };
-  }, [activeTab, loadedAllSeries, serverStatus]);
+  }, [effectiveContentTab, loadedAllSeries, serverStatus]);
 
   // Função centralizada para atualizar lista e métricas de downloads (ignorando itens recém-excluídos)
   const refreshDownloadsInfo = useCallback(async () => {
@@ -368,12 +423,12 @@ export function App() {
       if (favs?.length) setFavorites(favs);
     }).catch(() => {});
 
-    if (activeTab === 'movies') {
+    if (effectiveContentTab === 'movies') {
       if (!genreSections.length) {
         setIsMoviesLoading(true);
         setLoadedAllMovies(false);
       }
-    } else if (activeTab === 'series') {
+    } else if (effectiveContentTab === 'series') {
       if (!seriesGenreSections.length) {
         setIsSeriesLoading(true);
         setLoadedAllSeries(false);
@@ -384,7 +439,7 @@ export function App() {
       refreshDownloadsInfo();
     }
     return true;
-  }, [activeTab, genreSections.length, trendingMovies.length, loadHomeCatalog, refreshLocalLibrary, refreshDownloadsInfo]);
+  }, [activeTab, effectiveContentTab, genreSections.length, trendingMovies.length, loadHomeCatalog, refreshLocalLibrary, refreshDownloadsInfo]);
 
   const activeDownloadsCount = useMemo(() => {
     return (downloads || []).filter(d => {
@@ -936,14 +991,14 @@ export function App() {
 
   // 3. Cálculo dinâmico do número de linhas e colunas para a navegação espacial
   const currentSections = useMemo(() => {
-    if (activeTab === 'home') return enrichedHomeSections;
-    if (activeTab === 'movies') return enrichedMoviesTabSections;
-    if (activeTab === 'series') return enrichedSeriesGenreSections;
-    if (activeTab === 'franchises') return franchiseSections;
+    if (effectiveContentTab === 'home') return enrichedHomeSections;
+    if (effectiveContentTab === 'movies') return enrichedMoviesTabSections;
+    if (effectiveContentTab === 'series') return enrichedSeriesGenreSections;
+    if (effectiveContentTab === 'franchises') return franchiseSections;
     if (activeTab === 'favorites') return favoritesGridRows;
     if (activeTab === 'local') return localGridRows;
     return [];
-  }, [activeTab, enrichedHomeSections, enrichedMoviesTabSections, enrichedSeriesGenreSections, franchiseSections, favoritesGridRows, localGridRows]);
+  }, [effectiveContentTab, activeTab, enrichedHomeSections, enrichedMoviesTabSections, enrichedSeriesGenreSections, franchiseSections, favoritesGridRows, localGridRows]);
 
   const rowCount = useMemo(() => {
     if (activeTab === 'downloads') return Math.max(1, downloads.length);
@@ -990,7 +1045,7 @@ export function App() {
       return [...prevList, ...filtered];
     };
 
-    if (activeTab === 'home') {
+    if (effectiveContentTab === 'home') {
       if (secId === 'trending') {
         setTrendingMovies(prev => appendMovies(prev));
       } else if (isSeries) {
@@ -998,14 +1053,14 @@ export function App() {
       } else {
         setGenreSections(prev => prev.map(s => s.id === secId ? { ...s, movies: appendMovies(s.movies) } : s));
       }
-    } else if (activeTab === 'movies') {
+    } else if (effectiveContentTab === 'movies') {
       setGenreSections(prev => prev.map(s => s.id === secId ? { ...s, movies: appendMovies(s.movies) } : s));
-    } else if (activeTab === 'series') {
+    } else if (effectiveContentTab === 'series') {
       setSeriesGenreSections(prev => prev.map(s => s.id === secId ? { ...s, movies: appendMovies(s.movies) } : s));
     }
 
     showToast(`✓ Catálogo expandido em "${sec.title}"!`);
-  }, [activeTab, showToast]);
+  }, [effectiveContentTab, showToast]);
 
   const getColCount = useCallback((rIdx) => {
     if (activeTab === 'downloads') {
@@ -1580,16 +1635,17 @@ export function App() {
   // 4. Integração do Hook Espacial Ultra-Rápido
   const nav = useSpatialNav({
     isPlayerOpen: Boolean(activeStream),
-    isModalOpen: Boolean(selectedMovie || selectedFranchise),
+    isModalOpen: Boolean(selectedMovie || selectedFranchise || castModalMedia),
     isSeeMoreOpen: false,
     modalActionRef,
     modalStreamBaseIndex,
     activeTab,
-    hasHero: activeTab === 'home' && Boolean(heroMovie),
+    hasHero: activeTab === 'home' && homeSubTab === 'all' && Boolean(heroMovie),
     rowCount,
     getColCount,
     headerCount: navItems.length,
     navItems,
+    homeFilterCount: activeTab === 'home' ? HOME_SUBTABS.length : 0,
     localFilterCount: serverStatus === 'offline' ? 0 : localFilters.length,
     modalItemsCount,
     searchActionRef: searchInputRef,
@@ -1599,6 +1655,14 @@ export function App() {
       const item = navItems[newHeaderIdx];
       if (item && item.id !== activeTab) {
         setActiveTab(item.id);
+      }
+    },
+    onHomeFilterChange: (newFilterIdx) => {
+      const targetSub = HOME_SUBTABS[newFilterIdx];
+      if (targetSub) {
+        setHomeSubTab(targetSub.id);
+        nav.setRowIndex(0);
+        nav.setColIndex(0);
       }
     },
     onLocalFilterChange: (newFilterIdx) => {
@@ -1617,6 +1681,10 @@ export function App() {
       if (activeStream) {
         setActiveStream(null);
         refreshUserData();
+        return true;
+      }
+      if (castModalMedia) {
+        setCastModalMedia(null);
         return true;
       }
       if (selectedFranchise) {
@@ -1651,7 +1719,15 @@ export function App() {
           nav.setColIndex(0);
           return true;
         }
-        // Se estiver em qualquer aba secundária (Filmes, Séries, etc.) e não for saída raiz,
+        if (activeTab === 'home' && homeSubTab !== 'all') {
+          setHomeSubTab('all');
+          nav.setHomeFilterIndex(0);
+          nav.setRowIndex(0);
+          nav.setColIndex(0);
+          nav.setActiveZone(heroMovie ? 'hero' : 'rows');
+          return true;
+        }
+        // Se estiver em qualquer aba secundária e não for saída raiz,
         // deixa o useSpatialNav voltar para a aba Início
         if (activeTab !== 'home' && !context.isRootExit) {
           return false;
@@ -1683,6 +1759,18 @@ export function App() {
 
       if (zone === 'hero') {
         handlePlayMovieDirect(heroMovie);
+        return;
+      }
+
+      if (zone === 'home-filters') {
+        const targetSub = HOME_SUBTABS[filterIndex];
+        if (targetSub) {
+          setHomeSubTab(targetSub.id);
+          nav.setHomeFilterIndex(filterIndex);
+          nav.setRowIndex(0);
+          nav.setColIndex(0);
+          nav.setActiveZone(targetSub.id === 'all' && heroMovie ? 'hero' : 'rows');
+        }
         return;
       }
 
@@ -1764,8 +1852,6 @@ export function App() {
             const mov = sec.movies[colIndex];
             if (mov.isFranchise || mov.type === 'franchise') {
               handleOpenFranchise(mov, []);
-            } else if (sec.id === 'continue-watching') {
-              handlePlayMovieDirect(mov);
             } else if (isPlayKey) {
               handlePlayMovieDirect(mov);
             } else {
@@ -1800,12 +1886,34 @@ export function App() {
       showToast('PC Desligado: Apenas Google Drive e Configurações disponíveis.');
       return;
     }
+    if (tabId === 'home' && activeTab === 'home') {
+      setHomeSubTab('all');
+      if (navRef.current) {
+        navRef.current.setHomeFilterIndex(0);
+        navRef.current.setRowIndex(0);
+        navRef.current.setColIndex(0);
+      }
+    }
     setActiveTab(tabId);
     const idx = navItems.findIndex(i => i.id === tabId);
     if (idx !== -1 && navRef.current) {
       navRef.current.setHeaderIndex(idx);
     }
-  }, [serverStatus, navItems, showToast]);
+  }, [serverStatus, activeTab, navItems, showToast]);
+
+  const handleSelectHomeSubTab = useCallback((subId, targetRow = 0) => {
+    const subIdx = Math.max(0, HOME_SUBTABS.findIndex(t => t.id === subId));
+    setHomeSubTab(subId);
+    setActiveTab('home');
+    const homeHeaderIdx = navItems.findIndex(i => i.id === 'home');
+    if (navRef.current) {
+      if (homeHeaderIdx !== -1) navRef.current.setHeaderIndex(homeHeaderIdx);
+      navRef.current.setHomeFilterIndex(subIdx);
+      navRef.current.setRowIndex(targetRow);
+      navRef.current.setColIndex(0);
+      navRef.current.setActiveZone('rows');
+    }
+  }, [navItems]);
 
   // Quando o PC estiver offline, limita estritamente o app para o Google Drive (executado uma única vez por transição)
   const prevOfflineHandledRef = useRef(false);
@@ -1873,58 +1981,33 @@ export function App() {
       return;
     }
 
-    // 3.5. Franquias Completas: navega para a aba Franquias
+    // 3.5. Franquias Completas: navega para Franquias dentro de Início
     if (secId === 'franchises-featured' || secId.startsWith('franchise') || title.includes('franquia')) {
-      if (navRef.current) {
-        navRef.current.setRowIndex(0);
-        navRef.current.setColIndex(0);
-        navRef.current.setActiveZone('rows');
-      }
-      handleSelectTab('franchises');
+      handleSelectHomeSubTab('franchises', 0);
       refreshFranchises();
       showToast('Exibindo todas as Franquias Completas...');
       return;
     }
 
-    // 4. Séries em Destaque / Séries: navega para a aba de Séries
+    // 4. Séries em Destaque / Séries: navega para Séries dentro de Início
     if (sec.isSeries || secId === 'series-popular' || secId.startsWith('series') || title.includes('série')) {
-      handleSelectTab('series');
       const targetRow = seriesGenreSections.findIndex(s => s.id === sec.id || s.title?.toLowerCase() === sec.title?.toLowerCase());
-      if (navRef.current) {
-        if (targetRow !== -1) {
-          navRef.current.setRowIndex(targetRow);
-          navRef.current.setColIndex(0);
-        } else {
-          navRef.current.setRowIndex(0);
-          navRef.current.setColIndex(0);
-        }
-        navRef.current.setActiveZone('rows');
-      }
+      handleSelectHomeSubTab('series', targetRow !== -1 ? targetRow : 0);
       showToast(`Abrindo catálogo de séries: ${sec.title || ''}...`);
       return;
     }
 
-    // 5. Categorias de Filmes vindas da Home: navega para a aba Filmes focando na categoria
-    if (activeTab === 'home') {
-      handleSelectTab('movies');
+    // 5. Categorias de Filmes vindas de Início (Tudo): navega para Filmes dentro de Início focando na categoria
+    if (effectiveContentTab === 'home') {
       const targetRow = genreSections.findIndex(s => s.id === sec.id || s.title?.toLowerCase() === sec.title?.toLowerCase());
-      if (navRef.current) {
-        if (targetRow !== -1) {
-          navRef.current.setRowIndex(targetRow);
-          navRef.current.setColIndex(0);
-        } else {
-          navRef.current.setRowIndex(0);
-          navRef.current.setColIndex(0);
-        }
-        navRef.current.setActiveZone('rows');
-      }
+      handleSelectHomeSubTab('movies', targetRow !== -1 ? targetRow : 0);
       showToast(`Filtrando filmes por ${sec.title || 'categoria'}...`);
       return;
     }
 
-    // 6. Se já estiver na aba de Filmes ou Séries: carrega mais filmes direto na fileira sem abrir modal!
+    // 6. Se já estiver em Filmes ou Séries: carrega mais filmes direto na fileira sem abrir modal!
     handleLoadMoreInRow(sec);
-  }, [genreSections, seriesGenreSections, activeTab, handleLoadMoreInRow, refreshDriveLibrary, showToast, handleSelectTab]);
+  }, [genreSections, seriesGenreSections, effectiveContentTab, handleSelectHomeSubTab, handleLoadMoreInRow, refreshFranchises, refreshDriveLibrary, showToast, handleSelectTab]);
 
   const handleNavigateToDriveSettings = useCallback(() => {
     handleSelectTab('settings');
@@ -1970,114 +2053,109 @@ export function App() {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -8 }}
               transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+              style={{ position: 'relative' }}
             >
-              <HomeView
-                heroMovie={heroMovie}
-                sections={enrichedHomeSections}
-                activeZone={nav.activeZone}
-                heroIndex={nav.heroIndex}
-                rowIndex={nav.rowIndex}
-                colIndex={nav.colIndex}
-                onSelectMovie={(mov, isContinue) => {
-                  if (mov?.isFranchise || mov?.type === 'franchise') {
-                    handleOpenFranchise(mov, []);
-                  } else if (isContinue) {
-                    handlePlayMovieDirect(mov);
-                  } else {
-                    setSelectedMovie(mov);
-                  }
-                }}
-                onContextMenuMovie={handleSelectMediaItem}
-                onPlayHero={() => handlePlayMovieDirect(heroMovie)}
-                onInfoHero={() => setSelectedMovie(heroMovie)}
-                onSeeMore={handleOpenSeeMore}
-                isLoading={isHomeLoading}
-                serverStatus={serverStatus}
-                onRetryConnection={retryServerConnection}
-              />
-            </motion.div>
-          )}
+              <div className={`tv-home-subbar ${homeSubTab === 'all' && heroMovie ? 'floating-hero' : 'in-flow'}`}>
+                {HOME_SUBTABS.map((sub, idx) => {
+                  const isSubActive = homeSubTab === sub.id;
+                  const isSubFocused = nav.activeZone === 'home-filters' && nav.homeFilterIndex === idx;
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      className={`tv-home-subpill ${isSubActive ? 'active' : ''} ${isSubFocused ? 'focused' : ''}`}
+                      onClick={() => handleSelectHomeSubTab(sub.id, 0)}
+                    >
+                      <span className="material-icons" style={{ fontSize: '16px' }}>{sub.icon}</span>
+                      <span>{sub.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
 
-          {activeTab === 'movies' && (
-            <motion.div
-              key="movies"
-              className="tv-view-motion-wrapper"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8 }}
-              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-            >
-              <MoviesView
-                genreSections={enrichedMoviesTabSections}
-                activeZone={nav.activeZone}
-                rowIndex={nav.rowIndex}
-                colIndex={nav.colIndex}
-                onSelectMovie={handleSelectMediaItem}
-                onContextMenuMovie={handleSelectMediaItem}
-                onSeeMore={handleOpenSeeMore}
-                serverStatus={serverStatus}
-                isLoading={isMoviesLoading}
-                onRetryConnection={retryServerConnection}
-              />
-            </motion.div>
-          )}
+              {homeSubTab === 'all' && (
+                <HomeView
+                  heroMovie={heroMovie}
+                  sections={enrichedHomeSections}
+                  activeZone={nav.activeZone}
+                  heroIndex={nav.heroIndex}
+                  rowIndex={nav.rowIndex}
+                  colIndex={nav.colIndex}
+                  onSelectMovie={(mov) => {
+                    if (mov?.isFranchise || mov?.type === 'franchise') {
+                      handleOpenFranchise(mov, []);
+                    } else {
+                      setSelectedMovie(mov);
+                    }
+                  }}
+                  onContextMenuMovie={handleSelectMediaItem}
+                  onPlayHero={() => handlePlayMovieDirect(heroMovie)}
+                  onInfoHero={() => setSelectedMovie(heroMovie)}
+                  onSeeMore={handleOpenSeeMore}
+                  isLoading={isHomeLoading}
+                  serverStatus={serverStatus}
+                  onRetryConnection={retryServerConnection}
+                />
+              )}
 
-          {activeTab === 'series' && (
-            <motion.div
-              key="series"
-              className="tv-view-motion-wrapper"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8 }}
-              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-            >
-              <SeriesView
-                genreSections={enrichedSeriesGenreSections}
-                activeZone={nav.activeZone}
-                rowIndex={nav.rowIndex}
-                colIndex={nav.colIndex}
-                onSelectSeries={setSelectedMovie}
-                onContextMenuMovie={(mov) => setSelectedMovie(mov)}
-                onSeeMore={handleOpenSeeMore}
-                serverStatus={serverStatus}
-                isLoading={isSeriesLoading}
-                onRetryConnection={retryServerConnection}
-              />
-            </motion.div>
-          )}
+              {homeSubTab === 'movies' && (
+                <MoviesView
+                  genreSections={enrichedMoviesTabSections}
+                  activeZone={nav.activeZone}
+                  rowIndex={nav.rowIndex}
+                  colIndex={nav.colIndex}
+                  onSelectMovie={handleSelectMediaItem}
+                  onContextMenuMovie={handleSelectMediaItem}
+                  onSeeMore={handleOpenSeeMore}
+                  serverStatus={serverStatus}
+                  isLoading={isMoviesLoading}
+                  onRetryConnection={retryServerConnection}
+                  embeddedInHome={true}
+                />
+              )}
 
-          {activeTab === 'franchises' && (
-            <motion.div
-              key="franchises"
-              className="tv-view-motion-wrapper"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8 }}
-              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-            >
-              <FranchisesView
-                sections={franchiseSections}
-                totalFranchises={franchisesList.length}
-                searchQuery={franchiseSearchQuery}
-                onSearchChange={(val) => {
-                  setFranchiseSearchQuery(val);
-                  navRef.current?.setRowIndex(0);
-                  navRef.current?.setColIndex(0);
-                }}
-                selectedCategory={franchiseCategory}
-                onSelectCategory={(cat) => {
-                  setFranchiseCategory(cat);
-                  navRef.current?.setRowIndex(0);
-                  navRef.current?.setColIndex(0);
-                }}
-                activeZone={nav.activeZone}
-                rowIndex={nav.rowIndex}
-                colIndex={nav.colIndex}
-                onSelectFranchise={(f) => handleOpenFranchise(f, [])}
-                serverStatus={serverStatus}
-                isLoading={isFranchisesLoading}
-                onRetryConnection={retryServerConnection}
-              />
+              {homeSubTab === 'series' && (
+                <SeriesView
+                  genreSections={enrichedSeriesGenreSections}
+                  activeZone={nav.activeZone}
+                  rowIndex={nav.rowIndex}
+                  colIndex={nav.colIndex}
+                  onSelectSeries={setSelectedMovie}
+                  onContextMenuMovie={(mov) => setSelectedMovie(mov)}
+                  onSeeMore={handleOpenSeeMore}
+                  serverStatus={serverStatus}
+                  isLoading={isSeriesLoading}
+                  onRetryConnection={retryServerConnection}
+                  embeddedInHome={true}
+                />
+              )}
+
+              {homeSubTab === 'franchises' && (
+                <FranchisesView
+                  sections={franchiseSections}
+                  totalFranchises={franchisesList.length}
+                  searchQuery={franchiseSearchQuery}
+                  onSearchChange={(val) => {
+                    setFranchiseSearchQuery(val);
+                    navRef.current?.setRowIndex(0);
+                    navRef.current?.setColIndex(0);
+                  }}
+                  selectedCategory={franchiseCategory}
+                  onSelectCategory={(cat) => {
+                    setFranchiseCategory(cat);
+                    navRef.current?.setRowIndex(0);
+                    navRef.current?.setColIndex(0);
+                  }}
+                  activeZone={nav.activeZone}
+                  rowIndex={nav.rowIndex}
+                  colIndex={nav.colIndex}
+                  onSelectFranchise={(f) => handleOpenFranchise(f, [])}
+                  serverStatus={serverStatus}
+                  isLoading={isFranchisesLoading}
+                  onRetryConnection={retryServerConnection}
+                  embeddedInHome={true}
+                />
+              )}
             </motion.div>
           )}
 
@@ -2234,6 +2312,9 @@ export function App() {
               setActiveStream(streamData);
               refreshUserData();
             }}
+            onCastToTv={(castPayload) => {
+              setCastModalMedia(castPayload);
+            }}
           />
         )}
       </AnimatePresence>
@@ -2283,10 +2364,26 @@ export function App() {
           streamConfig={activeStream}
           onClose={() => {
             setActiveStream(null);
-          refreshUserData();
-        }}
+            refreshUserData();
+          }}
+          onCastToTv={(castPayload) => {
+            setCastModalMedia(castPayload);
+          }}
         />
       )}
+
+      {/* Modal Jogar para Smart TV */}
+      <AnimatePresence>
+        {castModalMedia && (
+          <CastTvModal
+            media={castModalMedia}
+            onClose={() => {
+              setCastModalMedia(null);
+              refreshUserData();
+            }}
+          />
+        )}
+      </AnimatePresence>
 
 
 

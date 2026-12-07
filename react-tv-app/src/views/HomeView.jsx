@@ -23,7 +23,7 @@ export function HomeView({
   const isRowsFocused = activeZone === 'rows';
 
   return (
-    <div className="tv-view-container tv-home-view" style={!heroMovie ? { paddingTop: '76px' } : undefined}>
+    <div className="tv-view-container tv-home-view" style={!heroMovie ? { paddingTop: '14px' } : undefined}>
       {heroMovie && (
         <HeroBanner
           movie={heroMovie}

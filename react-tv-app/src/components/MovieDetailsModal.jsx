@@ -99,6 +99,7 @@ export function MovieDetailsModal({
   focusedIndex,
   onClose,
   onPlayStream,
+  onCastToTv,
   modalActionRef,
   onToggleFavorite,
   onDeleteLocal,
@@ -288,38 +289,39 @@ export function MovieDetailsModal({
   const resumePos = hasResume ? savedProgress.position : (details?.position || movie?.position || 0);
   const isInHistory = Boolean(hasResume || savedProgress || isInWatchHistory(details) || isInWatchHistory(movie));
 
-  // Ação 1: Assistir (com retomada ou do início)
-  const handlePlay = useCallback((customPos) => {
+  const buildPlayPayload = useCallback((customPos) => {
     const posToResume = customPos !== undefined ? customPos : resumePos;
     if (isSeries) {
       if (episodeStreams.length > 0) {
         const best = episodeStreams[0];
         const epNum = selectedEpisode?.episode || selectedEpisode?.number || 1;
-        onPlayStream({
+        return {
           id: `${details.imdbId || details.id || movie.id}-s${selectedSeason}e${epNum}`,
           movieId: details.id || movie.id,
           imdbId: details.imdbId || movie.imdbId,
           streamUrl: best.streamUrl,
+          magnet: best.magnet || best.magnetUri || '',
+          fileIdx: best.fileIdx ?? null,
           title: `${title} - T${selectedSeason}E${epNum}: ${selectedEpisode?.name || 'Episódio'}`,
           poster: selectedEpisode?.thumbnail || poster,
           infoHash: best.infoHash,
           quality: best.quality,
+          duration: details?.duration || movie?.duration || 0,
           isLocal: false,
           isSeries: true,
           season: selectedSeason,
           episode: epNum,
           episodeName: selectedEpisode?.name || '',
           resumePosition: posToResume
-        });
-      } else {
-        showToast('Buscando fontes para reproduzir o episódio selecionado...');
+        };
       }
-      return;
+      showToast('Buscando fontes para reproduzir o episódio selecionado...');
+      return null;
     }
 
     if (isLocal && resolvedLocalPath) {
       const sUrl = details?.localFile?.streamUrl || details?.streamUrl || movie?.streamUrl || `/api/local/stream?file=${encodeURIComponent(resolvedLocalPath)}`;
-      onPlayStream({
+      return {
         id: details.id || movie.id || resolvedLocalPath,
         movieId: details.id || movie.id || resolvedLocalPath,
         imdbId: details.imdbId || movie.imdbId,
@@ -334,17 +336,18 @@ export function MovieDetailsModal({
         hasSubtitle: Boolean(details?.hasSubtitle || movie?.hasSubtitle || details?.localFile?.hasSubtitle),
         srtPath: details?.srtPath || movie?.srtPath || details?.localFile?.srtPath || '',
         subtitleUrl: details?.subtitleUrl || movie?.subtitleUrl || ''
-      });
-      return;
+      };
     }
 
     if (streams.length > 0) {
       const best = streams[0];
-      onPlayStream({
+      return {
         id: details.id || movie.id,
         movieId: details.id || movie.id,
         imdbId: details.imdbId || movie.imdbId,
         streamUrl: best.streamUrl || `/api/stream/${best.infoHash}?magnet=${encodeURIComponent(best.magnet)}`,
+        magnet: best.magnet || best.magnetUri || '',
+        fileIdx: best.fileIdx ?? null,
         title,
         poster,
         infoHash: best.infoHash,
@@ -352,11 +355,25 @@ export function MovieDetailsModal({
         duration: details?.duration || movie?.duration || 0,
         isLocal: false,
         resumePosition: posToResume
-      });
-    } else {
-      showToast('Aguardando fontes para reproduzir o filme...');
+      };
     }
-  }, [isSeries, isLocal, episodeStreams, streams, details, movie, selectedEpisode, selectedSeason, title, poster, resumePos, onPlayStream]);
+
+    showToast('Aguardando fontes para reproduzir o filme...');
+    return null;
+  }, [isSeries, isLocal, resolvedLocalPath, episodeStreams, streams, details, movie, selectedEpisode, selectedSeason, title, poster, resumePos]);
+
+  // Ação 1: Assistir (com retomada ou do início)
+  const handlePlay = useCallback((customPos) => {
+    const payload = buildPlayPayload(customPos);
+    if (payload) onPlayStream(payload);
+  }, [buildPlayPayload, onPlayStream]);
+
+  // Ação: Transmitir para Smart TV (DLNA / Web)
+  const handleCastToTv = useCallback((customPos) => {
+    if (!onCastToTv) return;
+    const payload = buildPlayPayload(customPos !== undefined ? customPos : (hasResume ? resumePos : 0));
+    if (payload) onCastToTv(payload);
+  }, [onCastToTv, buildPlayPayload, hasResume, resumePos]);
 
   // Ação de seleção direta de stream
   const handleStreamSelect = useCallback((streamIdx) => {
@@ -634,6 +651,16 @@ export function MovieDetailsModal({
       });
     }
 
+    // 2.5. Jogar na Smart TV
+    if (onCastToTv) {
+      list.push({
+        id: 'cast_tv',
+        icon: 'cast',
+        label: 'Jogar na TV',
+        action: () => handleCastToTv()
+      });
+    }
+
     // 3. Baixar para o PC / Excluir Arquivo Local se já estiver salvo fisicamente no disco
     if (isLocal && hasPhysicalDiskPath && onDeleteLocal) {
       list.push({
@@ -729,6 +756,8 @@ export function MovieDetailsModal({
     favorite,
     isInHistory,
     handlePlay,
+    handleCastToTv,
+    onCastToTv,
     handleDownload,
     handleOpenSeriesDownloadDialog,
     handleToggleFav,

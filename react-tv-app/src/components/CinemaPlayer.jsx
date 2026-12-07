@@ -15,7 +15,8 @@ function formatSeconds(sec) {
 
 export function CinemaPlayer({
   streamConfig = {},
-  onClose
+  onClose,
+  onCastToTv
 }) {
   const {
     id = '',
@@ -1233,13 +1234,38 @@ export function CinemaPlayer({
             </div>
           </div>
 
-          {streamStats && (
-            <div className="tv-player-telemetry-badge">
-              <span style={{ color: '#22c55e' }}>{streamStats.downloadSpeed}</span>
-              <span>•</span>
-              <span>Buffer {streamStats.progress}%</span>
-            </div>
-          )}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            {onCastToTv && (
+              <button
+                type="button"
+                className="tv-player-cast-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const v = videoRef.current;
+                  if (v && !v.paused) {
+                    v.pause();
+                    setIsPlaying(false);
+                  }
+                  onCastToTv({
+                    ...streamConfig,
+                    duration: getEffectiveDuration() || streamConfig.duration || 0,
+                    resumePosition: Math.floor(streamOffsetRef.current + (v?.currentTime || 0))
+                  });
+                }}
+                title="Jogar para a Smart TV"
+              >
+                <span className="material-icons" style={{ fontSize: '20px' }}>cast</span>
+                <span>Jogar na TV</span>
+              </button>
+            )}
+            {streamStats && (
+              <div className="tv-player-telemetry-badge">
+                <span style={{ color: '#22c55e' }}>{streamStats.downloadSpeed}</span>
+                <span>•</span>
+                <span>Buffer {streamStats.progress}%</span>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Barra Inferior com Linha do Tempo Interativa Estilo Netflix */}

@@ -4337,4 +4337,284 @@ body.electron-app .tv-modal-container {
   background: rgba(255, 255, 255, 0.2) !important;
 }
 
+/* Botões de ícone no cabeçalho + Configurações discretas */
+.tv-nav-icon-btn {
+  width: 40px;
+  height: 40px;
+  padding: 0 !important;
+  justify-content: center;
+}
+
+.tv-nav-btn-icon {
+  position: relative;
+  z-index: 2;
+  font-size: 21px;
+  line-height: 1;
+}
+
+.tv-nav-btn.focused .tv-nav-btn-icon {
+  color: #000000 !important;
+}
+
+.tv-nav-settings-subtle {
+  width: 34px;
+  height: 34px;
+  padding: 0 !important;
+  justify-content: center;
+  opacity: 0.45;
+  color: var(--text-muted);
+  transition: opacity 0.18s ease, background 0.18s ease, transform 0.15s ease;
+}
+
+.tv-nav-settings-subtle .tv-nav-btn-icon {
+  font-size: 18px;
+}
+
+.tv-nav-settings-subtle:hover,
+.tv-nav-settings-subtle.active,
+.tv-nav-settings-subtle.focused {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.12) !important;
+  color: #FFFFFF;
+}
+
+.tv-nav-settings-subtle.focused {
+  background: #FFFFFF !important;
+  color: #000000 !important;
+}
+
+/* Sub-barra dentro de Início: Tudo / Filmes / Séries / Franquias */
+.tv-home-subbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.tv-home-subbar.floating-hero {
+  position: absolute;
+  top: 84px;
+  left: var(--tv-side-padding);
+  z-index: 15;
+}
+
+.tv-home-subbar.in-flow {
+  padding: 84px var(--tv-side-padding) 0 var(--tv-side-padding);
+}
+
+.tv-home-subpill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 18px;
+  border-radius: 999px;
+  background: rgba(15, 17, 25, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(12px);
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.tv-home-subpill:hover {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.35);
+  color: #FFFFFF;
+}
+
+.tv-home-subpill.active {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: #FFFFFF;
+  color: #0B0D14;
+}
+
+.tv-home-subpill.focused {
+  background: #E50914 !important;
+  border-color: #FFFFFF !important;
+  color: #FFFFFF !important;
+  transform: scale(1.06);
+  box-shadow: 0 4px 18px rgba(229, 9, 20, 0.45);
+}
+
+@media (max-width: 900px) {
+  .tv-home-subbar.floating-hero {
+    left: 24px;
+    top: 78px;
+  }
+  .tv-home-subbar.in-flow {
+    padding: 78px 24px 0 24px;
+  }
+}
+
+/* Modal & Controle "Jogar na TV" (DLNA / Web Receiver) */
+.tv-cast-modal {
+  width: min(620px, 92vw);
+  max-height: 85vh;
+  overflow-y: auto;
+  background: rgba(18, 21, 32, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 22px;
+  padding: 26px;
+  backdrop-filter: blur(20px);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.72);
+  color: #FFFFFF;
+}
+
+.tv-cast-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.tv-cast-close-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
+  color: #FFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.tv-cast-close-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.tv-cast-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(239, 68, 68, 0.16);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  color: #fca5a5;
+  padding: 10px 14px;
+  border-radius: 12px;
+  font-size: 13px;
+  margin-bottom: 14px;
+}
+
+.tv-cast-device-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tv-cast-device-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.tv-cast-device-row:hover {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.25);
+  transform: translateY(-1px);
+}
+
+.tv-cast-now-playing {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.05);
+  margin-bottom: 18px;
+}
+
+.tv-cast-thumb {
+  width: 54px;
+  height: 78px;
+  object-fit: cover;
+  border-radius: 8px;
+  flex-shrink: 0;
+}
+
+.tv-cast-badge-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #60a5fa;
+  margin-bottom: 4px;
+}
+
+.tv-cast-movie-name {
+  font-size: 16px;
+  font-weight: 800;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tv-cast-progress-wrap {
+  margin-bottom: 18px;
+}
+
+.tv-cast-progress-track {
+  width: 100%;
+  height: 8px;
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.tv-cast-progress-fill {
+  height: 100%;
+  background: #E50914;
+  border-radius: 999px;
+  transition: width 0.4s ease;
+}
+
+.tv-cast-time-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  margin-top: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tv-cast-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: center;
+}
+
+.tv-player-cast-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #FFFFFF;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.15s ease;
+}
+
+.tv-player-cast-btn:hover {
+  background: rgba(229, 9, 20, 0.85);
+  border-color: #FFFFFF;
+  transform: scale(1.04);
+}
+
+
 

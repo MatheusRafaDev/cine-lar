@@ -16,6 +16,13 @@ import { getOrganizedDownloadPath, groupMediaLibrary } from './organizer.js';
 import { fetchPtBrMetadata, searchPtBrMovie } from './tmdbHelper.js';
 import { analyzeLibrary, executeOrganization } from './libraryOrganizer.js';
 import {
+    discoverTvDevices,
+    getCachedTvDevice,
+    castMediaToDlna,
+    controlDlna,
+    getDlnaPlaybackState
+} from './dlnaCast.js';
+import {
     getAllFranchises,
     getFranchiseById,
     searchFranchises,
@@ -441,6 +448,20 @@ const STREAM_CACHE_FOLDER_NAME = '.cinelar-stream-cache';
 const activeStreamClients = new Map(); // infoHash -> count
 const streamIdleTimers = new Map(); // infoHash -> timeoutId
 const streamMediaDurations = new Map(); // infoHash -> duration in seconds
+const activeCastSessions = new Map(); // deviceId -> session
+const tvWebReceivers = new Map(); // clientId -> { id, name, userAgent, lastSeenAt, commands, status }
+
+function isHashActivelyCast(infoHash) {
+    if (!infoHash) return false;
+    const clean = String(infoHash).trim().toLowerCase();
+    const now = Date.now();
+    for (const s of activeCastSessions.values()) {
+        if (s.infoHash === clean && (now - (s.updatedAt || s.startedAt || 0)) < 4 * 60 * 60 * 1000) {
+            return true;
+        }
+    }
+    return false;
+}
 
 function getStreamCacheBaseDir() {
     if (SAVE_PATH) {
@@ -497,8 +518,8 @@ function stopStreamingTorrent(infoHash) {
     activeStreamClients.delete(infoHash);
 
     const meta = downloadsRegistry.get(infoHash);
-    // Se o usuario solicitou download permanente (/api/downloads/start), mantem o torrent
-    if (meta && meta.quality !== 'Streaming') {
+    // Se o usuario solicitou download permanente (/api/downloads/start) ou a TV está transmitindo, mantém o torrent
+    if ((meta && meta.quality !== 'Streaming') || isHashActivelyCast(infoHash)) {
         return;
     }
 
@@ -1145,6 +1166,370 @@ const server = http.createServer(async (req, res) => {
     }
 
     try {
+        // =============================================================
+        // API DE TRANSMISSÃO PARA SMART TV (DLNA / Web Receiver)
+        // =============================================================
+        if (pathname === '/api/tv/devices' && req.method === 'GET') {
+            const manualIp = (urlObj.searchParams.get('ip') || '').trim();
+            const dlnaDevices = await discoverTvDevices({ manualIp, timeoutMs: 2200 });
+            const now = Date.now();
+            const webDevices = [];
+            for (const [cid, rec] of tvWebReceivers.entries()) {
+                if (now - rec.lastSeenAt > 25000) {
+                    tvWebReceivers.delete(cid);
+                    continue;
+                }
+                webDevices.push({
+                    id: cid,
+                    type: 'cinelar-web',
+                    name: rec.name || 'Cine Lar na Smart TV',
+                    ip: rec.ip || '',
+                    manufacturer: 'Cine Lar Web Player',
+                    supportsMkv: false,
+                    supportsMp4: true
+                });
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ devices: [...dlnaDevices, ...webDevices] }));
+            return;
+        }
+
+        if (pathname === '/api/tv/receiver/poll' && req.method === 'POST') {
+            readJsonBody(req, res).then((body) => {
+                if (body === BODY_READ_FAILED) return;
+                const clientId = String(body?.clientId || '').trim();
+                if (!clientId) {
+                    res.writeHead(400, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ error: 'clientId obrigatório' }));
+                    return;
+                }
+                const remoteIp = String(req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
+                let entry = tvWebReceivers.get(clientId);
+                if (!entry) {
+                    entry = {
+                        id: clientId,
+                        name: body?.name || `Cine Lar TV (${remoteIp || 'Navegador'})`,
+                        ip: remoteIp,
+                        lastSeenAt: Date.now(),
+                        commands: [],
+                        status: null
+                    };
+                    tvWebReceivers.set(clientId, entry);
+                } else {
+                    entry.lastSeenAt = Date.now();
+                    if (body?.name) entry.name = body.name;
+                    if (remoteIp) entry.ip = remoteIp;
+                    if (body?.status) entry.status = body.status;
+                }
+                const commands = entry.commands.splice(0, entry.commands.length);
+                res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ ok: true, commands }));
+            });
+            return;
+        }
+
+        if (pathname === '/api/tv/cast' && req.method === 'POST') {
+            readJsonBody(req, res).then(async (body) => {
+                if (body === BODY_READ_FAILED) return;
+                try {
+                    const {
+                        deviceId = '',
+                        deviceIp = '',
+                        title = 'Cine Lar',
+                        poster = '',
+                        streamUrl = '',
+                        subtitleUrl = '',
+                        srtPath = '',
+                        filePath = '',
+                        infoHash: rawHash = '',
+                        magnet = '',
+                        fileIdx = null,
+                        isLocal = false,
+                        duration: clientDuration = 0,
+                        resumePosition = 0
+                    } = body || {};
+
+                    let device = getCachedTvDevice(deviceId) || tvWebReceivers.get(deviceId) || null;
+                    if (!device && (deviceId || deviceIp)) {
+                        const found = await discoverTvDevices({ manualIp: deviceIp || deviceId, timeoutMs: 2200 });
+                        device = found.find(d => d.id === deviceId || (deviceIp && d.ip === deviceIp)) || found[0] || null;
+                    }
+                    if (!device) {
+                        res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+                        res.end(JSON.stringify({ success: false, error: 'TV não encontrada na rede Wi-Fi. Verifique se a TV está ligada e conectada.' }));
+                        return;
+                    }
+
+                    const listenPort = server.address()?.port || PORT;
+                    const lanBase = `http://${getLocalIpAddress()}:${listenPort}`;
+
+                    const resolvedLocalFile = filePath || (String(streamUrl).includes('/api/local/stream')
+                        ? (() => {
+                            try { return new URL(streamUrl, 'http://localhost').searchParams.get('file') || ''; } catch (_) { return ''; }
+                        })()
+                        : '');
+
+                    let cleanHash = String(rawHash || '').trim().toLowerCase();
+                    let cleanMagnet = String(magnet || '').trim();
+                    let cleanFileIdx = Number.isInteger(fileIdx) ? fileIdx : NaN;
+                    if (String(streamUrl).includes('/api/stream/')) {
+                        try {
+                            const su = new URL(streamUrl, 'http://localhost');
+                            const hMatch = su.pathname.match(/\/api\/stream\/([a-f0-9]+)/i);
+                            if (!cleanHash && hMatch) cleanHash = hMatch[1].toLowerCase();
+                            if (!cleanMagnet) cleanMagnet = su.searchParams.get('magnet') || '';
+                            if (isNaN(cleanFileIdx) && su.searchParams.has('fileIdx')) {
+                                cleanFileIdx = parseInt(su.searchParams.get('fileIdx'), 10);
+                            }
+                        } catch (_) {}
+                    }
+
+                    let resolvedSubtitleUrl = '';
+                    if (srtPath) {
+                        resolvedSubtitleUrl = `${lanBase}/api/local/subtitle?file=${encodeURIComponent(srtPath)}`;
+                    } else if (subtitleUrl) {
+                        resolvedSubtitleUrl = subtitleUrl.startsWith('http')
+                            ? subtitleUrl
+                            : `${lanBase}${subtitleUrl.startsWith('/') ? subtitleUrl : `/${subtitleUrl}`}`;
+                    }
+
+                    // Encerra cast anterior se existia outro torrent em streaming exclusivo
+                    const prevSession = activeCastSessions.get(device.id);
+                    if (prevSession && prevSession.infoHash && prevSession.infoHash !== cleanHash) {
+                        activeCastSessions.delete(device.id);
+                        stopStreamingTorrent(prevSession.infoHash);
+                    }
+
+                    if (device.type === 'cinelar-web' || tvWebReceivers.has(device.id)) {
+                        const webRec = tvWebReceivers.get(device.id);
+                        const webStreamUrl = resolvedLocalFile
+                            ? `${lanBase}/api/local/stream?file=${encodeURIComponent(resolvedLocalFile)}`
+                            : cleanHash
+                            ? `${lanBase}/api/stream/${cleanHash}?magnet=${encodeURIComponent(cleanMagnet)}${!isNaN(cleanFileIdx) ? `&fileIdx=${cleanFileIdx}` : ''}`
+                            : streamUrl;
+
+                        webRec.commands.push({
+                            commandId: Date.now(),
+                            action: 'play',
+                            streamConfig: {
+                                id: cleanHash || resolvedLocalFile || title,
+                                title,
+                                poster,
+                                streamUrl: webStreamUrl,
+                                subtitleUrl: resolvedSubtitleUrl,
+                                infoHash: cleanHash || null,
+                                isLocal: Boolean(isLocal && resolvedLocalFile),
+                                filePath: resolvedLocalFile || '',
+                                duration: Number(clientDuration) || 0,
+                                resumePosition: Number(resumePosition) || 0
+                            }
+                        });
+                        const session = {
+                            deviceId: device.id,
+                            deviceName: webRec.name,
+                            deviceType: 'cinelar-web',
+                            title,
+                            poster,
+                            infoHash: cleanHash || null,
+                            duration: Number(clientDuration) || 0,
+                            startedAt: Date.now(),
+                            updatedAt: Date.now(),
+                            transportState: 'PLAYING'
+                        };
+                        activeCastSessions.set(device.id, session);
+                        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                        res.end(JSON.stringify({ success: true, session }));
+                        return;
+                    }
+
+                    // Modo DLNA Smart TV (Toshiba/VIDAA, Samsung, LG, etc.)
+                    let dlnaMediaUrl = '';
+                    let dlnaMimeType = 'video/mp4';
+                    let detectedDuration = Number(clientDuration) || 0;
+
+                    if (resolvedLocalFile) {
+                        const isMkv = /\.mkv$/i.test(resolvedLocalFile);
+                        const isMp4 = /\.(mp4|m4v)$/i.test(resolvedLocalFile);
+                        const useDirect = isMp4 || (isMkv && device.supportsMkv !== false);
+                        dlnaMediaUrl = `${lanBase}/api/local/stream?file=${encodeURIComponent(resolvedLocalFile)}${useDirect ? '&direct=1' : ''}`;
+                        dlnaMimeType = (isMkv && useDirect) ? 'video/x-matroska' : 'video/mp4';
+                        try {
+                            const mi = getMediaInfo(resolvedLocalFile);
+                            if (mi?.duration > 0) detectedDuration = mi.duration;
+                        } catch (_) {}
+                    } else if (cleanHash && cleanMagnet) {
+                        // Pré-carrega metadados + primeira peça crítica antes de enviar URL para a TV
+                        let torrent = getActiveTorrent(cleanHash);
+                        if (!torrent) {
+                            const cacheDir = getStreamCacheDir(cleanHash);
+                            downloadsRegistry.set(cleanHash, {
+                                id: cleanHash,
+                                title,
+                                quality: 'Streaming',
+                                status: 'downloading',
+                                savePath: cacheDir,
+                                createdAt: new Date().toISOString()
+                            });
+                            torrent = client.add(cleanMagnet, { path: cacheDir });
+                            torrent.on('error', (err) => console.error(`[TV Cast] Torrent error (${cleanHash}):`, err.message));
+                        }
+
+                        await new Promise((resolveReady, rejectReady) => {
+                            if (torrent.ready && torrent.files?.length > 0) return resolveReady();
+                            const timer = setTimeout(() => rejectReady(new Error('Tempo limite aguardando metadados do torrent para enviar à TV.')), 14000);
+                            torrent.once('ready', () => { clearTimeout(timer); resolveReady(); });
+                        });
+
+                        const videoFile = pickTorrentVideoFile(torrent.files, cleanFileIdx);
+                        if (!videoFile) throw new Error('Nenhum arquivo de vídeo encontrado no torrent.');
+                        prioritizeVideoForStreaming(torrent, videoFile);
+
+                        // Aguarda um buffer inicial mínimo para resposta instantânea à TV
+                        const bufStart = Date.now();
+                        while (torrent.downloaded < 262144 && (Date.now() - bufStart) < 8000) {
+                            await new Promise(r => setTimeout(r, 250));
+                        }
+
+                        const isMkv = /\.mkv$/i.test(videoFile.name);
+                        const isMp4 = /\.(mp4|m4v)$/i.test(videoFile.name);
+                        const useDirect = isMp4 || (isMkv && device.supportsMkv !== false);
+                        dlnaMediaUrl = `${lanBase}/api/stream/${cleanHash}?magnet=${encodeURIComponent(cleanMagnet)}${!isNaN(cleanFileIdx) ? `&fileIdx=${cleanFileIdx}` : ''}&dlna=1${useDirect ? '&direct=1' : ''}`;
+                        dlnaMimeType = (isMkv && useDirect) ? 'video/x-matroska' : 'video/mp4';
+                    } else if (streamUrl && /^https?:\/\//i.test(streamUrl)) {
+                        dlnaMediaUrl = streamUrl;
+                    } else {
+                        throw new Error('Fonte de vídeo inválida para transmissão na TV.');
+                    }
+
+                    const session = {
+                        deviceId: device.id,
+                        deviceName: device.name,
+                        deviceIp: device.ip,
+                        deviceType: 'dlna',
+                        title,
+                        poster,
+                        infoHash: cleanHash || null,
+                        duration: detectedDuration,
+                        startedAt: Date.now(),
+                        updatedAt: Date.now(),
+                        transportState: 'TRANSITIONING'
+                    };
+                    activeCastSessions.set(device.id, session);
+
+                    await castMediaToDlna(device, {
+                        mediaUrl: dlnaMediaUrl,
+                        title,
+                        mimeType: dlnaMimeType,
+                        subtitleUrl: resolvedSubtitleUrl,
+                        poster,
+                        startSeconds: Number(resumePosition) || 0
+                    });
+
+                    session.transportState = 'PLAYING';
+                    session.updatedAt = Date.now();
+                    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                    res.end(JSON.stringify({ success: true, session }));
+                } catch (err) {
+                    console.error('[TV Cast] Erro ao transmitir para TV:', err.message);
+                    res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+                    res.end(JSON.stringify({ success: false, error: err.message }));
+                }
+            });
+            return;
+        }
+
+        if (pathname === '/api/tv/control' && req.method === 'POST') {
+            readJsonBody(req, res).then(async (body) => {
+                if (body === BODY_READ_FAILED) return;
+                try {
+                    const { deviceId = '', action = '', value = 0 } = body || {};
+                    if (tvWebReceivers.has(deviceId)) {
+                        const webRec = tvWebReceivers.get(deviceId);
+                        webRec.commands.push({ commandId: Date.now(), action, value });
+                        if (action === 'stop') {
+                            const prev = activeCastSessions.get(deviceId);
+                            activeCastSessions.delete(deviceId);
+                            if (prev?.infoHash) stopStreamingTorrent(prev.infoHash);
+                        }
+                        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                        res.end(JSON.stringify({ success: true }));
+                        return;
+                    }
+
+                    const device = getCachedTvDevice(deviceId);
+                    if (!device) {
+                        res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+                        res.end(JSON.stringify({ success: false, error: 'TV desconectada.' }));
+                        return;
+                    }
+
+                    await controlDlna(device, action, value);
+                    const session = activeCastSessions.get(deviceId);
+                    if (action === 'stop') {
+                        activeCastSessions.delete(deviceId);
+                        if (session?.infoHash) {
+                            setTimeout(() => stopStreamingTorrent(session.infoHash), 1500);
+                        }
+                    } else if (session) {
+                        session.updatedAt = Date.now();
+                        if (action === 'pause') session.transportState = 'PAUSED_PLAYBACK';
+                        else if (action === 'play') session.transportState = 'PLAYING';
+                    }
+
+                    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                    res.end(JSON.stringify({ success: true }));
+                } catch (err) {
+                    res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+                    res.end(JSON.stringify({ success: false, error: err.message }));
+                }
+            });
+            return;
+        }
+
+        if (pathname === '/api/tv/status' && req.method === 'GET') {
+            const deviceId = (urlObj.searchParams.get('deviceId') || '').trim();
+            const session = deviceId
+                ? activeCastSessions.get(deviceId)
+                : Array.from(activeCastSessions.values())[0] || null;
+
+            if (!session) {
+                res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ active: false }));
+                return;
+            }
+
+            if (session.deviceType === 'cinelar-web') {
+                const rec = tvWebReceivers.get(session.deviceId);
+                res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({
+                    active: true,
+                    ...session,
+                    position: rec?.status?.position || 0,
+                    duration: rec?.status?.duration || session.duration || 0,
+                    transportState: rec?.status?.transportState || session.transportState || 'PLAYING'
+                }));
+                return;
+            }
+
+            const device = getCachedTvDevice(session.deviceId);
+            const liveState = device ? await getDlnaPlaybackState(device) : null;
+            if (liveState) {
+                session.updatedAt = Date.now();
+                session.transportState = liveState.transportState || session.transportState;
+                if (liveState.duration > 0) session.duration = liveState.duration;
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({
+                active: true,
+                ...session,
+                position: liveState?.position || 0,
+                duration: liveState?.duration || session.duration || 0,
+                volume: liveState?.volume ?? null,
+                transportState: liveState?.transportState || session.transportState || 'PLAYING'
+            }));
+            return;
+        }
+
         // Download Cinelar.wgt (ou MatheusFlix.wgt) for Smart TV
         if ((pathname === '/download/Cinelar.wgt' || pathname === '/download/MatheusFlix.wgt') && (req.method === 'GET' || req.method === 'HEAD')) {
             const wgtPath = [
@@ -3328,10 +3713,11 @@ const server = http.createServer(async (req, res) => {
         // Live Torrent Streaming endpoint (Range / 206 Partial Content com fallback de transcode)
         if (pathname.startsWith('/api/stream/') && (req.method === 'GET' || req.method === 'HEAD')) {
             const infoHash = pathname.replace('/api/stream/', '').trim().toLowerCase();
-            const isRawRequest = urlObj.searchParams.get('raw') === '1';
+            const isRawLoopback = urlObj.searchParams.get('raw') === '1';
+            const isDirectMode = isRawLoopback || urlObj.searchParams.get('direct') === '1';
             let torrent = getActiveTorrent(infoHash);
 
-            if (!isRawRequest) {
+            if (!isRawLoopback) {
                 // Registra cliente de streaming ativo e cancela timer de inatividade
                 if (streamIdleTimers.has(infoHash)) {
                     clearTimeout(streamIdleTimers.get(infoHash));
@@ -3362,7 +3748,7 @@ const server = http.createServer(async (req, res) => {
 
             const magnetParam = urlObj.searchParams.get('magnet') || '';
             const dnParam = urlObj.searchParams.get('dn') || '';
-            const completedLocalPath = !isRawRequest ? findCompletedDiskFile(infoHash, dnParam, magnetParam) : null;
+            const completedLocalPath = !isRawLoopback ? findCompletedDiskFile(infoHash, dnParam, magnetParam) : null;
             const reqFileIdx = urlObj.searchParams.has('fileIdx') ? parseInt(urlObj.searchParams.get('fileIdx'), 10) : NaN;
 
             if (!torrent && !completedLocalPath) {
@@ -3403,13 +3789,14 @@ const server = http.createServer(async (req, res) => {
                     return;
                 }
 
-                if (torrent && !isRawRequest) {
+                if (torrent && !isRawLoopback) {
                     prioritizeVideoForStreaming(torrent, file);
                 }
 
                 const total = file.length;
                 let contentType = 'video/mp4';
                 if (file.name.endsWith('.webm')) contentType = 'video/webm';
+                else if (file.name.endsWith('.mkv') && isDirectMode) contentType = 'video/x-matroska';
                 else if (file.name.endsWith('.avi')) contentType = 'video/x-msvideo';
 
                 const isTranscode = urlObj.searchParams.get('transcode') === '1';
@@ -3417,7 +3804,7 @@ const server = http.createServer(async (req, res) => {
                 const isMkvOrIncompatible = /\.(mkv|avi|wmv|flv|mov|ts|vob)$/i.test(file.name);
 
                 // Tizen/Chromium HTML5 <video> exige container MP4 fragmentado para streams MKV/AVI ou transcode
-                if (!isRawRequest && (isTranscode || isMkvOrIncompatible) && RESOLVED_FFMPEG) {
+                if (!isDirectMode && (isTranscode || isMkvOrIncompatible) && RESOLVED_FFMPEG) {
                     const dlMeta = downloadsRegistry.get(infoHash);
                     const fileIsCompleteOnDisk = Boolean(
                         completedLocalPath ||
@@ -3560,6 +3947,8 @@ const server = http.createServer(async (req, res) => {
                         'Content-Length': total,
                         'Content-Type': contentType,
                         'Accept-Ranges': 'bytes',
+                        'transferMode.dlna.org': 'Streaming',
+                        'contentFeatures.dlna.org': 'DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000',
                         'X-Stream-Mode': 'direct',
                         'X-FFmpeg-Available': RESOLVED_FFMPEG ? '1' : '0',
                         'Access-Control-Expose-Headers': 'Content-Range, Accept-Ranges, Content-Length, X-Media-Duration, X-Stream-Mode, X-FFmpeg-Available'
@@ -3574,7 +3963,9 @@ const server = http.createServer(async (req, res) => {
                     res.writeHead(200, {
                         'Content-Length': total,
                         'Content-Type': contentType,
-                        'Accept-Ranges': 'bytes'
+                        'Accept-Ranges': 'bytes',
+                        'transferMode.dlna.org': 'Streaming',
+                        'contentFeatures.dlna.org': 'DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000'
                     });
                     const stream = file.createReadStream();
                     stream.pipe(res);
@@ -3636,7 +4027,9 @@ const server = http.createServer(async (req, res) => {
                     'Content-Range': `bytes ${start}-${end}/${total}`,
                     'Accept-Ranges': 'bytes',
                     'Content-Length': chunkSize,
-                    'Content-Type': contentType
+                    'Content-Type': contentType,
+                    'transferMode.dlna.org': 'Streaming',
+                    'contentFeatures.dlna.org': 'DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000'
                 });
 
                 const stream = file.createReadStream({ start, end });

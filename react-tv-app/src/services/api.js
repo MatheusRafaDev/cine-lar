@@ -1482,3 +1482,56 @@ export function isFavorite(movieId, imdbId, title = '') {
   if (title && _cachedFavoritesSet.has(String(title).toLowerCase().trim())) return true;
   return false;
 }
+
+// =========================================================================
+// TRANSMISSÃO PARA SMART TV (DLNA / Web Receiver)
+// =========================================================================
+export async function discoverTvDevices(manualIp = '') {
+  try {
+    const q = manualIp ? `?ip=${encodeURIComponent(manualIp.trim())}` : '';
+    const data = await request(`/api/tv/devices${q}`, { timeout: 6000 });
+    return Array.isArray(data?.devices) ? data.devices : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+export async function castMediaToTv(payload) {
+  return await request('/api/tv/cast', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    timeout: 26000
+  });
+}
+
+export async function controlTvPlayback(deviceId, action, value = 0) {
+  return await request('/api/tv/control', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId, action, value }),
+    timeout: 8000
+  });
+}
+
+export async function getTvCastStatus(deviceId = '') {
+  try {
+    const q = deviceId ? `?deviceId=${encodeURIComponent(deviceId)}` : '';
+    return await request(`/api/tv/status${q}`, { timeout: 4000 });
+  } catch (_) {
+    return null;
+  }
+}
+
+export async function pollTvWebReceiver(clientId, name = '', status = null) {
+  try {
+    return await request('/api/tv/receiver/poll', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId, name, status }),
+      timeout: 3000
+    });
+  } catch (_) {
+    return null;
+  }
+}

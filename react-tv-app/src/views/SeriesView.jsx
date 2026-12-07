@@ -12,12 +12,13 @@ export function SeriesView({
   onSeeMore,
   serverStatus = 'checking',
   isLoading = false,
-  onRetryConnection
+  onRetryConnection,
+  embeddedInHome = false
 }) {
   const isRowsFocused = activeZone === 'rows';
 
   return (
-    <div className="tv-view-container tv-series-view" style={{ paddingTop: '76px' }}>
+    <div className="tv-view-container tv-series-view" style={{ paddingTop: embeddedInHome ? '14px' : '76px' }}>
       <div className="tv-page-header">
         <h1 className="tv-page-title">Séries</h1>
       </div>

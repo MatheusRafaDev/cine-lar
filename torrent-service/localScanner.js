@@ -654,19 +654,28 @@ export function streamLocalVideo(filePath, req, res) {
 
     const urlObj = new URL(req.url, 'http://localhost:8085');
     const isTranscode = urlObj.searchParams.get('transcode') === '1';
+    const isDirect = urlObj.searchParams.get('direct') === '1' || urlObj.searchParams.get('raw') === '1';
     const startTimeParam = parseFloat(urlObj.searchParams.get('startTime') || urlObj.searchParams.get('t') || 0);
 
     const isMkvOrNonMp4 = /\.(mkv|avi|ts|mov|wmv|vob|flv)$/i.test(targetFile);
     // Tizen/Chromium HTML5 <video> exige container MP4 (enableMkvProgressive = false):
-    // sempre remuxa MKV/AVI/TS ou audio AC3/EAC3 em tempo real com -c:v copy (zero perda de qualidade e <1% CPU)
-    const needsFfmpegRemux = Boolean(RESOLVED_FFMPEG && (isMkvOrNonMp4 || isTranscode || !mediaInfo.isDirectPlayable || startTimeParam > 0));
+    // sempre remuxa MKV/AVI/TS ou audio AC3/EAC3 em tempo real com -c:v copy (zero perda de qualidade e <1% CPU),
+    // exceto quando ?direct=1 (ex.: Smart TVs DLNA que reproduzem MKV nativamente com Range/Duration completos).
+    const needsFfmpegRemux = Boolean(!isDirect && RESOLVED_FFMPEG && (isMkvOrNonMp4 || isTranscode || !mediaInfo.isDirectPlayable || startTimeParam > 0));
 
-    // Trata requisições HEAD (verificação de mime/range pelo navegador)
+    let directContentType = 'video/mp4';
+    if (targetFile.toLowerCase().endsWith('.webm')) directContentType = 'video/webm';
+    else if (targetFile.toLowerCase().endsWith('.mkv')) directContentType = isDirect ? 'video/x-matroska' : 'video/mp4';
+    else if (targetFile.toLowerCase().endsWith('.avi')) directContentType = 'video/x-msvideo';
+
+    // Trata requisições HEAD (verificação de mime/range pelo navegador ou Smart TV DLNA)
     if (req.method === 'HEAD') {
         res.writeHead(200, {
-            'Content-Type': 'video/mp4',
+            'Content-Type': needsFfmpegRemux ? 'video/mp4' : directContentType,
             'Accept-Ranges': needsFfmpegRemux ? 'none' : 'bytes',
             'Content-Length': total,
+            'transferMode.dlna.org': 'Streaming',
+            'contentFeatures.dlna.org': 'DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000',
             'X-Media-Duration': String(duration),
             'X-Stream-Mode': needsFfmpegRemux ? 'remux' : 'direct',
             'X-FFmpeg-Available': RESOLVED_FFMPEG ? '1' : '0',
@@ -742,11 +751,8 @@ export function streamLocalVideo(filePath, req, res) {
         return;
     }
 
-    // Direct HTTP Range streaming (para MP4 nativo e MKV na TV)
-    let contentType = 'video/mp4';
-    if (targetFile.endsWith('.webm')) contentType = 'video/webm';
-    else if (targetFile.endsWith('.mkv')) contentType = 'video/mp4';
-    else if (targetFile.endsWith('.avi')) contentType = 'video/x-msvideo';
+    // Direct HTTP Range streaming (para MP4 nativo e MKV na TV DLNA)
+    const contentType = directContentType;
 
     const range = req.headers.range;
 
@@ -755,6 +761,8 @@ export function streamLocalVideo(filePath, req, res) {
             'Content-Length': total,
             'Content-Type': contentType,
             'Accept-Ranges': 'bytes',
+            'transferMode.dlna.org': 'Streaming',
+            'contentFeatures.dlna.org': 'DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000',
             'X-Media-Duration': String(duration),
             'Access-Control-Expose-Headers': 'Content-Range, Accept-Ranges, Content-Length, X-Media-Duration'
         });
@@ -812,6 +820,8 @@ export function streamLocalVideo(filePath, req, res) {
             'Accept-Ranges': 'bytes',
             'Content-Length': chunksize,
             'Content-Type': contentType,
+            'transferMode.dlna.org': 'Streaming',
+            'contentFeatures.dlna.org': 'DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000',
             'X-Media-Duration': String(duration),
             'Access-Control-Expose-Headers': 'Content-Range, Accept-Ranges, Content-Length, X-Media-Duration'
         });

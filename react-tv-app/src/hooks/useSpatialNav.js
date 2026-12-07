@@ -33,6 +33,7 @@ export function useSpatialNav({
   getColCount = null,
   headerCount = 7,
   navItems = NAV_ITEMS,
+  homeFilterCount = 0,
   localFilterCount = 0,
   modalItemsCount = 3,
   searchActionRef = null,
@@ -43,10 +44,12 @@ export function useSpatialNav({
   onQuickMenuSelect = null,
   onTabChange = null,
   onShortcutTab = null,
+  onHomeFilterChange = null,
   onLocalFilterChange = null
 }) {
-  const [activeZone, setActiveZone] = useState('rows'); // 'header' | 'hero' | 'rows' | 'modal' | 'player' | 'search-keyboard' | 'search-results' | 'local-filters'
+  const [activeZone, setActiveZone] = useState('rows'); // 'header' | 'home-filters' | 'hero' | 'rows' | 'modal' | 'player' | 'search-keyboard' | 'search-results' | 'local-filters'
   const [headerIndex, setHeaderIndex] = useState(0);
+  const [homeFilterIndex, setHomeFilterIndex] = useState(0);
   const [heroIndex, setHeroIndex] = useState(0);
   const [rowIndex, setRowIndex] = useState(0);
   const [colIndex, setColIndex] = useState(0);
@@ -81,10 +84,12 @@ export function useSpatialNav({
     getColCount,
     headerCount,
     navItems,
+    homeFilterCount,
     localFilterCount,
     modalItemsCount,
     searchActionRef,
     headerIndex,
+    homeFilterIndex,
     heroIndex,
     rowIndex,
     colIndex,
@@ -101,6 +106,7 @@ export function useSpatialNav({
     onQuickMenuSelect,
     onTabChange,
     onShortcutTab,
+    onHomeFilterChange,
     onLocalFilterChange
   };
 
@@ -268,9 +274,27 @@ export function useSpatialNav({
   const descendFromHeader = useCallback(() => {
     const s = stateRef.current;
     const savedTab = tabPositionsRef.current[s.activeTab];
-    if (s.activeTab === 'home' && s.hasHero && (!savedTab || savedTab.activeZone === 'hero')) {
-      setActiveZone('hero');
-      stateRef.current.activeZone = 'hero';
+    if (s.activeTab === 'home') {
+      if ((s.homeFilterCount || 0) > 1 && savedTab?.activeZone === 'home-filters') {
+        setActiveZone('home-filters');
+        stateRef.current.activeZone = 'home-filters';
+      } else if (s.hasHero && (!savedTab || savedTab.activeZone === 'hero')) {
+        setActiveZone('hero');
+        stateRef.current.activeZone = 'hero';
+      } else if ((s.homeFilterCount || 0) > 1 && (!savedTab || savedTab.activeZone !== 'rows')) {
+        setActiveZone('home-filters');
+        stateRef.current.activeZone = 'home-filters';
+      } else {
+        setActiveZone('rows');
+        stateRef.current.activeZone = 'rows';
+        const r = savedTab ? Math.min(Math.max(0, s.rowCount - 1), savedTab.rowIndex || 0) : 0;
+        const maxC = s.getColCount ? s.getColCount(r) : 1;
+        const c = savedTab ? Math.min(Math.max(0, maxC - 1), savedTab.colIndex || 0) : 0;
+        setRowIndex(r);
+        setColIndex(c);
+        stateRef.current.rowIndex = r;
+        stateRef.current.colIndex = c;
+      }
     } else if (s.activeTab === 'search') {
       const targetZone = savedTab?.activeZone || 'search-keyboard';
       setActiveZone(targetZone);
@@ -713,7 +737,7 @@ export function useSpatialNav({
         heroIndex: s.heroIndex,
         rowIndex: s.rowIndex,
         colIndex: s.colIndex,
-        filterIndex: s.localFilterIndex,
+        filterIndex: s.activeZone === 'home-filters' ? s.homeFilterIndex : s.localFilterIndex,
         searchRowIndex: s.searchRowIndex,
         searchColIndex: s.searchColIndex,
         resultsColIndex: s.resultsColIndex,
@@ -740,7 +764,7 @@ export function useSpatialNav({
           heroIndex: s.heroIndex,
           rowIndex: s.rowIndex,
           colIndex: s.colIndex,
-          filterIndex: s.localFilterIndex,
+          filterIndex: s.activeZone === 'home-filters' ? s.homeFilterIndex : s.localFilterIndex,
           searchRowIndex: s.searchRowIndex,
           searchColIndex: s.searchColIndex,
           resultsColIndex: s.resultsColIndex,
@@ -811,6 +835,9 @@ export function useSpatialNav({
         } else if (s.activeTab === 'home' && s.hasHero) {
           setActiveZone('hero');
           stateRef.current.activeZone = 'hero';
+        } else if (s.activeTab === 'home' && (s.homeFilterCount || 0) > 1) {
+          setActiveZone('home-filters');
+          stateRef.current.activeZone = 'home-filters';
         } else {
           setActiveZone('header');
           stateRef.current.activeZone = 'header';
@@ -819,6 +846,14 @@ export function useSpatialNav({
         setActiveZone('header');
         stateRef.current.activeZone = 'header';
       } else if (s.activeZone === 'hero') {
+        if ((s.homeFilterCount || 0) > 1) {
+          setActiveZone('home-filters');
+          stateRef.current.activeZone = 'home-filters';
+        } else {
+          setActiveZone('header');
+          stateRef.current.activeZone = 'header';
+        }
+      } else if (s.activeZone === 'home-filters') {
         setActiveZone('header');
         stateRef.current.activeZone = 'header';
       } else if (s.activeZone === 'search-keyboard') {
@@ -857,6 +892,18 @@ export function useSpatialNav({
         setColIndex(c);
         stateRef.current.rowIndex = r;
         stateRef.current.colIndex = c;
+      } else if (s.activeZone === 'home-filters') {
+        if (s.hasHero) {
+          setActiveZone('hero');
+          stateRef.current.activeZone = 'hero';
+        } else {
+          setActiveZone('rows');
+          stateRef.current.activeZone = 'rows';
+          setRowIndex(0);
+          setColIndex(0);
+          stateRef.current.rowIndex = 0;
+          stateRef.current.colIndex = 0;
+        }
       } else if (s.activeZone === 'hero') {
         setActiveZone('rows');
         stateRef.current.activeZone = 'rows';
@@ -905,6 +952,13 @@ export function useSpatialNav({
         stateRef.current.headerIndex = next;
         setHeaderIndex(next);
         scheduleTabChange(next);
+      } else if (s.activeZone === 'home-filters') {
+        setHomeFilterIndex(i => {
+          const next = Math.max(0, i - 1);
+          stateRef.current.homeFilterIndex = next;
+          s.onHomeFilterChange?.(next);
+          return next;
+        });
       } else if (s.activeZone === 'local-filters') {
         setLocalFilterIndex(i => {
           const next = Math.max(0, i - 1);
@@ -953,6 +1007,13 @@ export function useSpatialNav({
         stateRef.current.headerIndex = next;
         setHeaderIndex(next);
         scheduleTabChange(next);
+      } else if (s.activeZone === 'home-filters') {
+        setHomeFilterIndex(i => {
+          const next = Math.min(Math.max(0, s.homeFilterCount - 1), i + 1);
+          stateRef.current.homeFilterIndex = next;
+          s.onHomeFilterChange?.(next);
+          return next;
+        });
       } else if (s.activeZone === 'local-filters') {
         setLocalFilterIndex(i => {
           const next = Math.min(Math.max(0, s.localFilterCount - 1), i + 1);
@@ -1069,6 +1130,8 @@ export function useSpatialNav({
     setColIndex,
     localFilterIndex,
     setLocalFilterIndex,
+    homeFilterIndex,
+    setHomeFilterIndex,
     modalIndex,
     setModalIndex,
     quickMenuIndex,

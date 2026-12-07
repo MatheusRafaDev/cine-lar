@@ -2,20 +2,17 @@ import React, { memo } from 'react';
 import { motion } from 'framer-motion';
 
 export const ONLINE_NAV_ITEMS = [
-  { id: 'home', label: 'Início' },
-  { id: 'movies', label: 'Filmes' },
-  { id: 'series', label: 'Séries' },
-  { id: 'franchises', label: 'Franquias' },
-  { id: 'favorites', label: 'Favoritos' },
+  { id: 'home', label: 'Início', icon: 'home', iconOnly: true },
   { id: 'local', label: 'Local / Drive' },
   { id: 'downloads', label: 'Downloads' },
-  { id: 'search', label: 'Buscar' },
-  { id: 'settings', label: 'Configurações' }
+  { id: 'favorites', label: 'Favoritos', icon: 'bookmark', iconOnly: true },
+  { id: 'search', label: 'Buscar', icon: 'search', iconOnly: true },
+  { id: 'settings', label: 'Configurações', icon: 'settings', iconOnly: true, subtle: true }
 ];
 
 export const OFFLINE_NAV_ITEMS = [
   { id: 'local', label: 'Google Drive' },
-  { id: 'settings', label: 'Configurações' }
+  { id: 'settings', label: 'Configurações', icon: 'settings', iconOnly: true, subtle: true }
 ];
 
 export const NAV_ITEMS = ONLINE_NAV_ITEMS;
@@ -30,6 +27,9 @@ function HeaderComponent({
   navItems = null
 }) {
   const currentNavItems = navItems || (serverStatus === 'offline' ? OFFLINE_NAV_ITEMS : ONLINE_NAV_ITEMS);
+  const indexedItems = currentNavItems.map((item, idx) => ({ ...item, idx }));
+  const mainNavItems = indexedItems.filter(item => !item.subtle);
+  const subtleNavItems = indexedItems.filter(item => item.subtle);
 
   const [clockTime, setClockTime] = React.useState(() => {
     const d = new Date();
@@ -65,15 +65,17 @@ function HeaderComponent({
       </div>
 
       <nav className="tv-nav-items">
-        {currentNavItems.map((item, idx) => {
-          const isFocused = isZoneFocused && focusedIndex === idx;
+        {mainNavItems.map((item) => {
+          const isFocused = isZoneFocused && focusedIndex === item.idx;
           const isActive = activeTab === item.id;
           return (
             <button
               key={item.id}
               type="button"
-              className={`tv-nav-btn ${isActive ? 'active' : ''} ${isFocused ? 'focused' : ''}`}
+              className={`tv-nav-btn ${item.iconOnly ? 'tv-nav-icon-btn' : ''} ${isActive ? 'active' : ''} ${isFocused ? 'focused' : ''}`}
               onClick={() => onSelectTab(item.id)}
+              title={item.label}
+              aria-label={item.label}
             >
               {isActive && (
                 <motion.div
@@ -82,7 +84,11 @@ function HeaderComponent({
                   transition={{ type: 'spring', stiffness: 500, damping: 38 }}
                 />
               )}
-              <span className="tv-nav-btn-text">{item.label}</span>
+              {item.iconOnly && item.icon ? (
+                <span className="material-icons tv-nav-btn-icon" aria-hidden="true">{item.icon}</span>
+              ) : (
+                <span className="tv-nav-btn-text">{item.label}</span>
+              )}
               {item.id === 'downloads' && activeDownloadsCount > 0 && (
                 <span className="tv-nav-download-badge">
                   <span className="tv-nav-download-dot" />
@@ -93,6 +99,7 @@ function HeaderComponent({
           );
         })}
       </nav>
+
       <div className="tv-header-right">
         <div className={`tv-server-status ${serverStatus}`} title={statusLabel} aria-label={statusLabel}>
           {serverStatus === 'offline' ? (
@@ -103,6 +110,22 @@ function HeaderComponent({
           <span>{serverStatus === 'online' ? 'PC Ligado' : serverStatus === 'offline' ? 'Modo Drive' : 'Conectando'}</span>
         </div>
         <span className="tv-header-clock">{clockTime}</span>
+        {subtleNavItems.map((item) => {
+          const isFocused = isZoneFocused && focusedIndex === item.idx;
+          const isActive = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              className={`tv-nav-btn tv-nav-settings-subtle ${isActive ? 'active' : ''} ${isFocused ? 'focused' : ''}`}
+              onClick={() => onSelectTab(item.id)}
+              title={item.label}
+              aria-label={item.label}
+            >
+              <span className="material-icons tv-nav-btn-icon" aria-hidden="true">{item.icon || 'settings'}</span>
+            </button>
+          );
+        })}
       </div>
     </header>
   );
