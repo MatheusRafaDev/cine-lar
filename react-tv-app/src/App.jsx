@@ -30,6 +30,8 @@ import {
   pauseDownload,
   resumeDownload,
   switchDownloadDestination,
+  prioritizeDownload,
+  boostDownload,
   getWatchHistory,
   syncWatchHistoryWithServer,
   getSavedProgress,
@@ -1066,7 +1068,12 @@ export function App() {
     if (activeTab === 'downloads') {
       const item = downloads[rIdx];
       const isDone = item && (item.status === 'completed' || (item.progress && item.progress >= 100));
-      return isDone ? 2 : 3;
+      if (!item || isDone) return isDone ? 2 : 3;
+      const isPaused = Boolean(item.isPaused || item.status === 'paused' || item.stage === 'paused');
+      const isError = item.status === 'error' || item.stage === 'error' || Boolean(item.errorMessage);
+      const isQueued = Boolean(item.isQueued || item.status === 'queued' || item.stage === 'queued');
+      const canBoost = !isPaused && !isError && !isQueued && ((item.numPeers || 0) < 3 || item.stage === 'searching_peers' || item.stage === 'connecting');
+      return canBoost ? 4 : 3;
     }
     if (activeTab === 'settings') {
       return 1;
@@ -1379,6 +1386,31 @@ export function App() {
       return;
     }
     showToast(`Destino alterado para ${destName}. Download iniciado!`);
+    refreshDownloadsInfo();
+  }, [refreshDownloadsInfo, showToast]);
+
+  const handlePrioritizeDownload = useCallback(async (item) => {
+    const id = item?.infoHash || item?.id;
+    if (!id) return;
+    showToast(`Priorizando "${item.title || 'Download'}"...`);
+    const result = await prioritizeDownload(id);
+    if (!result || result.success === false) {
+      showToast(result?.error || 'Não foi possível priorizar o download.');
+      return;
+    }
+    showToast(result.message || `"${item.title}" iniciado imediatamente!`);
+    refreshDownloadsInfo();
+  }, [refreshDownloadsInfo, showToast]);
+
+  const handleBoostDownload = useCallback(async (item) => {
+    const id = item?.infoHash || item?.id;
+    if (!id) return;
+    const result = await boostDownload(id);
+    if (!result || result.success === false) {
+      showToast(result?.error || 'Não foi possível turbinar as fontes.');
+      return;
+    }
+    showToast(result.message || 'Fontes atualizadas para acelerar o download!');
     refreshDownloadsInfo();
   }, [refreshDownloadsInfo, showToast]);
 
@@ -1797,20 +1829,31 @@ export function App() {
           const dl = downloads[rowIndex];
           if (dl) {
             const isDone = dl.status === 'completed' || (dl.progress && dl.progress >= 100);
+            const isPaused = Boolean(dl.isPaused || dl.status === 'paused' || dl.stage === 'paused');
             const isError = dl.status === 'error' || dl.stage === 'error' || Boolean(dl.errorMessage);
+            const isQueued = Boolean(!isDone && !isPaused && !isError && (dl.isQueued || dl.status === 'queued' || dl.stage === 'queued'));
+            const canBoost = !isDone && !isPaused && !isError && !isQueued && ((dl.numPeers || 0) < 3 || dl.stage === 'searching_peers' || dl.stage === 'connecting');
             const targetPath = String(dl.destinationPath || dl.savePath || '').toLowerCase();
             const isDriveDl = dl.destination === 'drive' || targetPath.startsWith('g:\\') || targetPath.startsWith('g:/') || targetPath.includes('meu drive');
-            if (colIndex === 0 || isPlayKey) {
+            if (isPlayKey) {
               handlePlayMovieDirect(dl);
+            } else if (colIndex === 0) {
+              if (isQueued) {
+                handlePrioritizeDownload(dl);
+              } else {
+                handlePlayMovieDirect(dl);
+              }
             } else if (!isDone && colIndex === 1) {
               if (isDriveDl && isError) {
                 handleSwitchDownloadDestination(dl, 'local');
-              } else if (dl.isPaused || dl.status === 'paused') {
+              } else if (isPaused) {
                 handleResumeDownload(dl);
               } else {
                 handlePauseDownload(dl);
               }
-            } else if ((isDone && colIndex === 1) || (!isDone && colIndex === 2)) {
+            } else if (!isDone && canBoost && colIndex === 2) {
+              handleBoostDownload(dl);
+            } else if ((isDone && colIndex === 1) || (!isDone && colIndex === (canBoost ? 3 : 2))) {
               handleCancelDownload(dl, true);
             }
           } else if (serverStatus !== 'online') {
@@ -2238,6 +2281,8 @@ export function App() {
                 onResumeDownload={handleResumeDownload}
                 onCancelDownload={handleCancelDownload}
                 onSwitchDestination={handleSwitchDownloadDestination}
+                onPrioritizeDownload={handlePrioritizeDownload}
+                onBoostDownload={handleBoostDownload}
                 onContextMenu={(mov) => setSelectedMovie(mov)}
               />
             </motion.div>

@@ -1720,6 +1720,11 @@ button {
   color: #fff;
 }
 
+.tv-download-badge-queued {
+  background: #475569;
+  color: #f8fafc;
+}
+
 .tv-download-badge-error {
   background: #ef4444;
   color: #fff;
@@ -1763,6 +1768,10 @@ button {
 
 .tv-download-status-explanation.paused {
   color: #fcd34d;
+}
+
+.tv-download-status-explanation.queued {
+  color: #cbd5e1;
 }
 
 .tv-download-status-explanation.completed {
@@ -1845,6 +1854,10 @@ button {
   background: linear-gradient(90deg, #6366f1 0%, #38bdf8 50%, #6366f1 100%);
   background-size: 200% 100%;
   animation: tv-download-shimmer 1.8s infinite linear;
+}
+
+.tv-download-bar-fill.queued {
+  background: #64748b;
 }
 
 .tv-download-bar-fill.done {

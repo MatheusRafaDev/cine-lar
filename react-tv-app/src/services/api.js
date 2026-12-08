@@ -832,6 +832,26 @@ export async function switchDownloadDestination(id, destination = 'local') {
   }
 }
 
+export async function prioritizeDownload(id) {
+  try {
+    return await request(`/api/downloads/${encodeURIComponent(id)}/prioritize`, {
+      method: 'POST'
+    });
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+}
+
+export async function boostDownload(id) {
+  try {
+    return await request(`/api/downloads/${encodeURIComponent(id)}/boost`, {
+      method: 'POST'
+    });
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+}
+
 // 8. Iniciar download explícito
 export async function startDownload(params) {
   try {

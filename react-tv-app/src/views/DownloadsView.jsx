@@ -15,6 +15,8 @@ export function DownloadsView({
   onResumeDownload,
   onCancelDownload,
   onSwitchDestination,
+  onPrioritizeDownload,
+  onBoostDownload,
   onContextMenu
 }) {
   const isListFocused = activeZone === 'rows';
@@ -113,7 +115,9 @@ export function DownloadsView({
               {stats?.completedCount || 0} Concluído(s)
             </div>
             <span className="tv-downloads-stat-sub">
-              {stats?.activeCount || 0} Baixando | {stats?.pausedCount || 0} Pausado(s)
+              {stats?.activeCount || 0} Baixando
+              {stats?.queuedCount > 0 ? ` | ${stats.queuedCount} Na Fila` : ''}
+              {` | ${stats?.pausedCount || 0} Pausado(s)`}
             </span>
           </div>
         </div>
@@ -185,9 +189,11 @@ export function DownloadsView({
             const isItemFocused = isListFocused && focusedIndex === idx;
             const progress = Math.min(100, Math.max(0, parseFloat(item.progress) || 0));
             const isDone = item.status === 'completed' || item.stage === 'completed' || progress >= 100;
-            const isPaused = Boolean(item.isPaused || item.status === 'paused' || item.stage === 'paused');
+            const isPaused = Boolean(!isDone && (item.isPaused || item.status === 'paused' || item.stage === 'paused'));
             const isError = item.status === 'error' || item.stage === 'error' || Boolean(item.errorMessage);
-            const stage = item.stage || (isError ? 'error' : isDone ? 'completed' : isPaused ? 'paused' : 'downloading');
+            const isQueued = Boolean(!isDone && !isPaused && !isError && (item.isQueued || item.status === 'queued' || item.stage === 'queued'));
+            const canBoost = !isDone && !isPaused && !isError && !isQueued && ((item.numPeers || 0) < 3 || item.stage === 'searching_peers' || item.stage === 'connecting');
+            const stage = item.stage || (isError ? 'error' : isDone ? 'completed' : isPaused ? 'paused' : isQueued ? 'queued' : 'downloading');
             const itemId = item.infoHash || item.id || idx;
             const targetPath = String(item.destinationPath || item.savePath || '').toLowerCase();
             const isDrive = item.destination === 'drive' ||
@@ -217,6 +223,11 @@ export function DownloadsView({
               statusBadgeClass = 'tv-download-badge-paused';
               statusIcon = 'pause_circle';
               barFillClass = 'paused';
+            } else if (isQueued) {
+              statusLabel = item.queuePosition ? `Fila #${item.queuePosition}` : 'Na Fila';
+              statusBadgeClass = 'tv-download-badge-queued';
+              statusIcon = 'hourglass_empty';
+              barFillClass = 'queued';
             } else if (stage === 'searching_peers') {
               statusLabel = item.stageLabel || 'Buscando Fontes';
               statusBadgeClass = 'tv-download-badge-searching';
@@ -320,6 +331,7 @@ export function DownloadsView({
                       <span className="material-icons" style={{ fontSize: '15px' }}>
                         {stage === 'searching_peers' ? 'travel_explore' :
                          stage === 'connecting' ? 'sync' :
+                         stage === 'queued' ? 'hourglass_empty' :
                          stage === 'error' ? 'error_outline' :
                          stage === 'paused' ? 'pause_circle_filled' :
                          stage === 'completed' ? 'check_circle' : 'cloud_download'}
@@ -358,14 +370,14 @@ export function DownloadsView({
                       <span>{item.downloaded || '0 B'} de {item.total || 'Calculando...'}</span>
                     </div>
 
-                    {!isDone && !isPaused && !isError && (
+                    {!isDone && !isPaused && !isError && !isQueued && (
                       <div className="tv-download-telemetry-item" style={{ color: '#38bdf8' }}>
                         <span className="material-icons tv-telemetry-icon">arrow_downward</span>
                         <span>{item.downloadSpeed || '0 B/s'}</span>
                       </div>
                     )}
 
-                    {!isDone && !isError && (
+                    {!isDone && !isError && !isQueued && (
                       <div className="tv-download-telemetry-item">
                         <span className="material-icons tv-telemetry-icon">people</span>
                         <span>{item.numPeers || 0} fonte(s) conectada(s)</span>
@@ -374,7 +386,7 @@ export function DownloadsView({
 
                     <div className="tv-download-telemetry-item">
                       <span className="material-icons tv-telemetry-icon">schedule</span>
-                      <span>{isDone ? 'Concluído' : (isPaused ? 'Pausado' : isError ? 'Interrompido' : `Restam ${item.timeRemaining || 'Calculando...'}`)}</span>
+                      <span>{isDone ? 'Concluído' : (isPaused ? 'Pausado' : isQueued ? (item.timeRemaining || 'Na fila') : isError ? 'Interrompido' : `Restam ${item.timeRemaining || 'Calculando...'}`)}</span>
                     </div>
 
                     <div className="tv-download-telemetry-item tv-download-path-tag" title={item.destinationPath || item.savePath}>
@@ -388,19 +400,34 @@ export function DownloadsView({
 
                 {/* Painel Lateral de Ações Diretas */}
                 <div className="tv-download-actions">
-                  {/* Botão 1: Assistir / Assistir Enquanto Baixa */}
-                  <button
-                    type="button"
-                    className={`tv-btn tv-download-btn ${isItemFocused && actionIndex === 0 ? 'focused' : ''}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onPlayDownload?.(item);
-                    }}
-                    title={isDone ? 'Assistir Filme Completo' : 'Assistir Enquanto Baixa'}
-                  >
-                    <span className="material-icons" style={{ fontSize: '20px' }}>play_arrow</span>
-                    <span>{isDone ? 'Assistir' : 'Assistir Agora'}</span>
-                  </button>
+                  {/* Botão 1: Baixar Agora (quando na fila) ou Assistir / Assistir Enquanto Baixa */}
+                  {isQueued ? (
+                    <button
+                      type="button"
+                      className={`tv-btn tv-btn-primary tv-download-btn ${isItemFocused && actionIndex === 0 ? 'focused' : ''}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onPrioritizeDownload?.(item);
+                      }}
+                      title="Dar prioridade e iniciar este download imediatamente"
+                    >
+                      <span className="material-icons" style={{ fontSize: '20px' }}>bolt</span>
+                      <span>Baixar Agora</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className={`tv-btn tv-download-btn ${isItemFocused && actionIndex === 0 ? 'focused' : ''}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onPlayDownload?.(item);
+                      }}
+                      title={isDone ? 'Assistir Filme Completo' : 'Assistir Enquanto Baixa'}
+                    >
+                      <span className="material-icons" style={{ fontSize: '20px' }}>play_arrow</span>
+                      <span>{isDone ? 'Assistir' : 'Assistir Agora'}</span>
+                    </button>
+                  )}
 
                   {/* Botão 2: Se for erro no Drive por falta de espaço, oferece Baixar no PC diretamente */}
                   {!isDone && isDrive && isError ? (
@@ -431,10 +458,26 @@ export function DownloadsView({
                     </button>
                   ) : null}
 
-                  {/* Botão 3: Excluir / Cancelar (Ação Instantânea) */}
+                  {/* Botão 3 opcional: Turbinar (reconsultar trackers/DHT quando com poucas fontes) */}
+                  {canBoost && (
+                    <button
+                      type="button"
+                      className={`tv-btn tv-btn-secondary tv-download-btn ${isItemFocused && actionIndex === 2 ? 'focused' : ''}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onBoostDownload?.(item);
+                      }}
+                      title="Buscar novas fontes nos trackers e DHT"
+                    >
+                      <span className="material-icons" style={{ fontSize: '18px' }}>speed</span>
+                      <span>Turbinar</span>
+                    </button>
+                  )}
+
+                  {/* Botão Final: Excluir / Cancelar (Ação Instantânea) */}
                   <button
                     type="button"
-                    className={`tv-btn tv-btn-secondary tv-download-btn tv-download-delete-btn ${isItemFocused && (isDone ? actionIndex === 1 : actionIndex === 2) ? 'focused' : ''}`}
+                    className={`tv-btn tv-btn-secondary tv-download-btn tv-download-delete-btn ${isItemFocused && actionIndex === (isDone ? 1 : (canBoost ? 3 : 2)) ? 'focused' : ''}`}
                     onClick={(e) => handleDeleteClick(e, item)}
                     title="Cancelar e excluir arquivos do disco"
                   >

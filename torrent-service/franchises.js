@@ -1231,14 +1231,16 @@ export function rankFranchiseMovieStreams(rawStreams = [], {
         const isCam = isTorrentCam(fullText);
         const quality = detectTorrentQuality(fullText);
 
-        const seedsMatch = rawTitle.match(/(?:\uD83D\uDC64|[^\x00-\x7F])\s*(\d+)/);
+        const seedsMatch = rawTitle.match(/\uD83D\uDC64\s*(\d+)/)
+            || rawTitle.match(/\b(?:seeds?|seeders?|peers?)\s*:?\s*(\d+)\b/i);
         const seeders = seedsMatch ? parseInt(seedsMatch[1], 10) : 0;
 
-        const sizeMatch = rawTitle.match(/(?:\uD83D\uDCBE|[^\x00-\x7F])\s*([\d\.]+\s*[GMK]B)/i);
+        const sizeMatch = rawTitle.match(/\uD83D\uDCBE\s*([\d.]+\s*[GMKT]B)/i)
+            || rawTitle.match(/(\d+(?:\.\d+)?\s*[GMKT]B)\b/i);
         const size = sizeMatch ? sizeMatch[1] : '';
         const sizeGB = parseSizeToGB(size);
 
-        const providerMatch = rawTitle.match(/(?:\u2699\uFE0F|\u2699|[^\x00-\x7F])\s*([^\n\r]+)/);
+        const providerMatch = rawTitle.match(/(?:\u2699\uFE0F|\u2699)\s*([^\n\r]+)/);
         const provider = providerMatch ? providerMatch[1].trim() : 'Torrentio';
 
         const isSeriesFalsePositive = /\bS\d{1,2}E\d{1,2}\b|\btemporada\s*\d+|\bseason\s*\d+/i.test(`${firstLine} ${filename}`);
