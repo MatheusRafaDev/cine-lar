@@ -1,8 +1,35 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { ServerStatusPanel } from '../components/StatusStatePanel';
+
+const DOWNLOAD_FILTER_OPTIONS = [
+  { id: 'all', label: 'Todos', icon: 'apps' },
+  { id: 'active', label: 'Baixando', icon: 'arrow_downward' },
+  { id: 'queued', label: 'Na Fila', icon: 'hourglass_empty' },
+  { id: 'paused', label: 'Pausados', icon: 'pause_circle_outline' },
+  { id: 'completed', label: 'Concluídos', icon: 'check_circle_outline' },
+  { id: 'error', label: 'Com Erro', icon: 'error_outline' }
+];
+
+const DOWNLOAD_SORT_OPTIONS = [
+  { id: 'smart', label: 'Padrão (Ativos primeiro)' },
+  { id: 'progress', label: 'Maior progresso' },
+  { id: 'speed', label: 'Maior velocidade' },
+  { id: 'recent', label: 'Mais recentes' },
+  { id: 'name', label: 'Nome (A–Z)' },
+  { id: 'size', label: 'Maior tamanho' }
+];
 
 export function DownloadsView({
   downloads = [],
+  allDownloadsCount = 0,
+  downloadCounts = {},
+  filterId = 'all',
+  onChangeFilter = () => {},
+  sortBy = 'smart',
+  onChangeSort = () => {},
+  searchQuery = '',
+  onSearchChange = () => {},
+  onBatchAction = () => {},
   storage = null,
   stats = null,
   activeZone = 'rows',
@@ -64,12 +91,12 @@ export function DownloadsView({
         <div>
           <h1 className="tv-page-title" style={{ marginBottom: '4px' }}>Downloads & Armazenamento</h1>
           <p style={{ color: 'var(--text-muted)', fontSize: '14px', margin: 0 }}>
-            Gerencie os filmes e séries baixados para assistir no PC sem conexão com a internet.
+            Controle a fila de downloads, ordene prioridades e acompanhe o uso do disco em tempo real.
           </p>
         </div>
-        <div className="tv-downloads-path-badge">
+        <div className="tv-downloads-path-badge" title="Pasta padrão de downloads locais">
           <span className="material-icons" style={{ fontSize: '18px', color: 'var(--focus-border)' }}>folder</span>
-          <span>{storage?.savePath || 'D:\\Filmes'}</span>
+          <span>{storage?.savePath || 'Pasta Local'}</span>
         </div>
       </div>
 
@@ -78,9 +105,9 @@ export function DownloadsView({
         <div className="tv-downloads-warning-banner">
           <span className="material-icons tv-downloads-warning-icon">info</span>
           <div className="tv-downloads-warning-content">
-            <span className="tv-downloads-warning-title">Atenção ao Espaço no Google Drive ({storage.drive.freeGB} GB Livres)</span>
+            <span className="tv-downloads-warning-title">Espaço reduzido no Google Drive ({storage.drive.freeGB} GB disponíveis)</span>
             <span className="tv-downloads-warning-sub">
-              Para baixar filmes e séries em alta definição (que exigem de 2 a 5 GB), use a <strong>Pasta Local (D:\Filmes)</strong> com {storage.local?.freeGB || storage.freeSpaceGB || 260}+ GB livres. Downloads enviados ao Drive podem pausar se o arquivo for maior que o espaço disponível.
+              Filmes em alta definição costumam ocupar entre 2 e 5 GB. Recomendamos salvar na <strong>Pasta Local ({storage?.savePath || 'PC'})</strong>{storage.local?.freeGB || storage.freeSpaceGB ? ` (${storage.local?.freeGB || storage.freeSpaceGB} GB livres)` : ''}.
             </span>
           </div>
         </div>
@@ -99,7 +126,8 @@ export function DownloadsView({
               {stats?.totalDownloadSpeed || '0 B/s'}
             </div>
             <span className="tv-downloads-stat-sub">
-              {stats?.activeCount || 0} ativo(s) em download (↑ {stats?.totalUploadSpeed || '0 B/s'})
+              {stats?.activeCount || 0}/{stats?.maxConcurrent || 3} ativo(s)
+              {stats?.pausedForStreamCount > 0 ? ` • ${stats.pausedForStreamCount} em Modo Cinema` : ` • ↑ ${stats?.totalUploadSpeed || '0 B/s'}`}
             </span>
           </div>
         </div>
@@ -110,7 +138,7 @@ export function DownloadsView({
             <span className="material-icons" style={{ fontSize: '28px' }}>download_for_offline</span>
           </div>
           <div className="tv-downloads-stat-content">
-            <span className="tv-downloads-stat-label">Status da Biblioteca</span>
+            <span className="tv-downloads-stat-label">Status da Fila</span>
             <div className="tv-downloads-stat-value">
               {stats?.completedCount || 0} Concluído(s)
             </div>
@@ -122,7 +150,7 @@ export function DownloadsView({
           </div>
         </div>
 
-        {/* Card 3: Armazenamento em Disco D:\Filmes */}
+        {/* Card 3: Armazenamento em Disco */}
         <div className="tv-downloads-stat-card">
           <div className="tv-downloads-stat-icon-wrapper" style={{ background: 'rgba(245, 197, 24, 0.15)', color: 'var(--focus-border)' }}>
             <span className="material-icons" style={{ fontSize: '28px' }}>hard_drive</span>
@@ -151,12 +179,123 @@ export function DownloadsView({
               ) : storage?.totalSpaceGB ? (
                 `${storage.usedSpaceGB} GB usados de ${storage.totalSpaceGB} GB (${diskPercent}% usado)`
               ) : (
-                'Destino D:\\Filmes'
+                storage?.savePath || 'Disco Local'
               )}
             </span>
           </div>
         </div>
       </div>}
+
+      {/* Barra de Filtros, Ordenação e Ações em Lote */}
+      {serverStatus === 'online' && (allDownloadsCount > 0 || downloads.length > 0) && (
+        <div className="tv-organizer-toolbar">
+          <div className="tv-filter-chips">
+            {DOWNLOAD_FILTER_OPTIONS.map(opt => {
+              const countForFilter = opt.id === 'all'
+                ? allDownloadsCount
+                : (downloadCounts[opt.id] || 0);
+              if (opt.id === 'error' && countForFilter === 0 && filterId !== 'error') return null;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`tv-filter-chip ${filterId === opt.id ? 'active' : ''}`}
+                  onClick={() => onChangeFilter(opt.id)}
+                >
+                  <span className="material-icons" style={{ fontSize: '14px' }}>{opt.icon}</span>
+                  <span>{opt.label}</span>
+                  <span className="tv-filter-chip-count">{countForFilter}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="tv-toolbar-controls">
+            {allDownloadsCount >= 4 && (
+              <div className="tv-toolbar-search">
+                <span className="material-icons" style={{ fontSize: '16px', color: 'var(--text-muted)' }}>search</span>
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => onSearchChange(e.target.value)}
+                  placeholder="Filtrar por nome..."
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => onSearchChange('')}
+                    style={{ color: 'var(--text-muted)', display: 'flex', cursor: 'pointer' }}
+                    title="Limpar filtro"
+                  >
+                    <span className="material-icons" style={{ fontSize: '15px' }}>close</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            <label className="tv-sort-box" title="Ordenar downloads">
+              <span className="material-icons" style={{ fontSize: '16px' }}>sort</span>
+              <select
+                value={sortBy}
+                onChange={(e) => onChangeSort(e.target.value)}
+                className="tv-sort-select"
+              >
+                {DOWNLOAD_SORT_OPTIONS.map(s => (
+                  <option key={s.id} value={s.id}>{s.label}</option>
+                ))}
+              </select>
+            </label>
+
+            {(downloadCounts.active || 0) > 0 && (
+              <button
+                type="button"
+                className="tv-batch-btn accent"
+                onClick={() => onBatchAction('boost-active')}
+                title="Reconsultar trackers e DHT em todos os downloads ativos"
+              >
+                <span className="material-icons" style={{ fontSize: '15px' }}>speed</span>
+                <span>Turbinar Fontes</span>
+              </button>
+            )}
+
+            {((downloadCounts.active || 0) + (downloadCounts.queued || 0)) > 0 && (
+              <button
+                type="button"
+                className="tv-batch-btn"
+                onClick={() => onBatchAction('pause-all')}
+                title="Pausar todos os downloads ativos e da fila"
+              >
+                <span className="material-icons" style={{ fontSize: '15px' }}>pause</span>
+                <span>Pausar Todos</span>
+              </button>
+            )}
+
+            {((downloadCounts.paused || 0) + (downloadCounts.error || 0)) > 0 && (
+              <button
+                type="button"
+                className="tv-batch-btn"
+                onClick={() => onBatchAction('resume-all')}
+                title="Retomar todos os downloads pausados"
+              >
+                <span className="material-icons" style={{ fontSize: '15px' }}>play_arrow</span>
+                <span>Retomar Todos</span>
+              </button>
+            )}
+
+            {(downloadCounts.completed || 0) > 0 && (
+              <button
+                type="button"
+                className="tv-batch-btn danger-soft"
+                onClick={() => onBatchAction('clear-completed')}
+                title="Remove concluídos apenas desta lista (mantém os arquivos no disco)"
+              >
+                <span className="material-icons" style={{ fontSize: '15px' }}>cleaning_services</span>
+                <span>Limpar Concluídos</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Lista de Downloads ou Estado Vazio */}
       {downloads.length === 0 ? (
@@ -168,6 +307,24 @@ export function DownloadsView({
             onRetry={onRetryConnection}
             isFocused={isListFocused && focusedIndex === 0}
           />
+        ) : allDownloadsCount > 0 ? (
+          <div className="tv-empty-container tv-downloads-empty-box" style={{ padding: '44px 32px' }}>
+            <span className="material-icons" style={{ fontSize: '48px', color: 'var(--text-subtle)' }}>filter_list_off</span>
+            <h2 style={{ fontSize: '20px', fontWeight: 700, margin: '12px 0 6px 0' }}>Nenhum download neste filtro</h2>
+            <p style={{ color: 'var(--text-muted)', fontSize: '14px', margin: '0 auto 18px auto' }}>
+              Existem {allDownloadsCount} item(ns) no gerenciador em outras categorias.
+            </p>
+            <button
+              type="button"
+              className="tv-btn tv-btn-primary"
+              onClick={() => {
+                onChangeFilter('all');
+                onSearchChange('');
+              }}
+            >
+              Mostrar Todos os Downloads
+            </button>
+          </div>
         ) : (
         <div className="tv-empty-container tv-downloads-empty-box">
           <div className="tv-downloads-empty-icon">
@@ -175,11 +332,11 @@ export function DownloadsView({
           </div>
           <h2 style={{ fontSize: '22px', fontWeight: 700, margin: '12px 0 6px 0' }}>Nenhum download ativo no momento</h2>
           <p style={{ color: 'var(--text-muted)', fontSize: '15px', maxWidth: '640px', lineHeight: 1.5, margin: '0 auto 20px auto' }}>
-            Você pode baixar qualquer filme ou série para assistir no computador sem internet. No controle remoto da TV, segure o botão OK sobre qualquer título para abrir as opções e escolher "Baixar para o Computador".
+            Você pode baixar qualquer filme ou série para assistir sem internet. Abra qualquer título e escolha &quot;Baixar&quot; para adicioná-lo aqui.
           </p>
           <div className="tv-badge-pill" style={{ padding: '8px 16px', fontSize: '13px' }}>
             <span className="material-icons" style={{ fontSize: '16px', marginRight: '6px' }}>check_circle</span>
-            <span>Pasta de destino configurada: {storage?.savePath || 'D:\\Filmes'}</span>
+            <span>Pasta de destino: {storage?.savePath || 'Pasta Local'}</span>
           </div>
         </div>
         )
@@ -189,11 +346,12 @@ export function DownloadsView({
             const isItemFocused = isListFocused && focusedIndex === idx;
             const progress = Math.min(100, Math.max(0, parseFloat(item.progress) || 0));
             const isDone = item.status === 'completed' || item.stage === 'completed' || progress >= 100;
-            const isPaused = Boolean(!isDone && (item.isPaused || item.status === 'paused' || item.stage === 'paused'));
+            const isPausedForStream = Boolean(!isDone && (item.isPausedForStream || item.stage === 'stream_paused'));
+            const isPaused = Boolean(!isDone && !isPausedForStream && (item.isPaused || item.status === 'paused' || item.stage === 'paused'));
             const isError = item.status === 'error' || item.stage === 'error' || Boolean(item.errorMessage);
-            const isQueued = Boolean(!isDone && !isPaused && !isError && (item.isQueued || item.status === 'queued' || item.stage === 'queued'));
-            const canBoost = !isDone && !isPaused && !isError && !isQueued && ((item.numPeers || 0) < 3 || item.stage === 'searching_peers' || item.stage === 'connecting');
-            const stage = item.stage || (isError ? 'error' : isDone ? 'completed' : isPaused ? 'paused' : isQueued ? 'queued' : 'downloading');
+            const isQueued = Boolean(!isDone && !isPaused && !isPausedForStream && !isError && (item.isQueued || item.status === 'queued' || item.stage === 'queued'));
+            const canBoost = !isDone && !isPaused && !isPausedForStream && !isError && !isQueued && ((item.numPeers || 0) < 3 || item.stage === 'searching_peers' || item.stage === 'connecting');
+            const stage = item.stage || (isError ? 'error' : isDone ? 'completed' : isPausedForStream ? 'stream_paused' : isPaused ? 'paused' : isQueued ? 'queued' : 'downloading');
             const itemId = item.infoHash || item.id || idx;
             const targetPath = String(item.destinationPath || item.savePath || '').toLowerCase();
             const isDrive = item.destination === 'drive' ||
@@ -218,6 +376,11 @@ export function DownloadsView({
               statusBadgeClass = 'tv-download-badge-done';
               statusIcon = 'check_circle';
               barFillClass = 'done';
+            } else if (isPausedForStream) {
+              statusLabel = 'Modo Cinema';
+              statusBadgeClass = 'tv-download-badge-cinema';
+              statusIcon = 'theaters';
+              barFillClass = 'cinema';
             } else if (isPaused) {
               statusLabel = 'Pausado';
               statusBadgeClass = 'tv-download-badge-paused';
@@ -331,6 +494,7 @@ export function DownloadsView({
                       <span className="material-icons" style={{ fontSize: '15px' }}>
                         {stage === 'searching_peers' ? 'travel_explore' :
                          stage === 'connecting' ? 'sync' :
+                         stage === 'stream_paused' ? 'theaters' :
                          stage === 'queued' ? 'hourglass_empty' :
                          stage === 'error' ? 'error_outline' :
                          stage === 'paused' ? 'pause_circle_filled' :
@@ -340,13 +504,13 @@ export function DownloadsView({
                         {(() => {
                           if (isError) {
                             if (isDrive && (item.errorMessage?.includes('insuficiente') || item.errorMessage?.includes('Drive') || item.errorMessage?.includes('Google') || item.errorMessage?.includes('espaço') || item.errorMessage?.includes('space'))) {
-                              const driveFree = storage?.drive?.freeGB !== null && storage?.drive?.freeGB !== undefined ? `${storage.drive.freeGB} GB` : '0.5 GB';
-                              const pcFree = storage?.freeSpaceGB || storage?.local?.freeGB || 266;
-                              return `Espaço insuficiente no Google Drive (apenas ${driveFree} livres). Clique em "Baixar no PC" para usar os ${pcFree} GB livres do computador.`;
+                              const driveFree = storage?.drive?.freeGB !== null && storage?.drive?.freeGB !== undefined ? `${storage.drive.freeGB} GB` : 'pouco espaço';
+                              const pcFree = storage?.freeSpaceGB || storage?.local?.freeGB || '';
+                              return `Espaço insuficiente no Google Drive (${driveFree} livres). Clique em "Baixar no PC"${pcFree ? ` para usar os ${pcFree} GB livres do computador` : ''}.`;
                             }
                             return item.errorMessage || item.stageMessage || 'Falha no download.';
                           }
-                          return item.stageMessage || (isDone ? 'Download concluído e gravado no disco.' : isPaused ? 'Download pausado. Clique em Retomar quando quiser continuar.' : 'Baixando...');
+                          return item.stageMessage || (isDone ? 'Download concluído e gravado no disco.' : isPausedForStream ? 'Pausado automaticamente para priorizar o streaming em execução.' : isPaused ? 'Download pausado. Clique em Retomar quando quiser continuar.' : 'Baixando...');
                         })()}
                       </span>
                     </div>
@@ -370,14 +534,14 @@ export function DownloadsView({
                       <span>{item.downloaded || '0 B'} de {item.total || 'Calculando...'}</span>
                     </div>
 
-                    {!isDone && !isPaused && !isError && !isQueued && (
+                    {!isDone && !isPaused && !isPausedForStream && !isError && !isQueued && (
                       <div className="tv-download-telemetry-item" style={{ color: '#38bdf8' }}>
                         <span className="material-icons tv-telemetry-icon">arrow_downward</span>
                         <span>{item.downloadSpeed || '0 B/s'}</span>
                       </div>
                     )}
 
-                    {!isDone && !isError && !isQueued && (
+                    {!isDone && !isError && !isQueued && !isPausedForStream && (
                       <div className="tv-download-telemetry-item">
                         <span className="material-icons tv-telemetry-icon">people</span>
                         <span>{item.numPeers || 0} fonte(s) conectada(s)</span>
@@ -386,14 +550,14 @@ export function DownloadsView({
 
                     <div className="tv-download-telemetry-item">
                       <span className="material-icons tv-telemetry-icon">schedule</span>
-                      <span>{isDone ? 'Concluído' : (isPaused ? 'Pausado' : isQueued ? (item.timeRemaining || 'Na fila') : isError ? 'Interrompido' : `Restam ${item.timeRemaining || 'Calculando...'}`)}</span>
+                      <span>{isDone ? 'Concluído' : (isPausedForStream ? 'Modo Cinema' : isPaused ? 'Pausado' : isQueued ? (item.timeRemaining || 'Na fila') : isError ? 'Interrompido' : `Restam ${item.timeRemaining || 'Calculando...'}`)}</span>
                     </div>
 
                     <div className="tv-download-telemetry-item tv-download-path-tag" title={item.destinationPath || item.savePath}>
                       <span className="material-icons tv-telemetry-icon">
                         {item.destination === 'drive' ? 'cloud' : 'folder_open'}
                       </span>
-                      <span>{item.destinationPath || (item.destination === 'drive' ? 'Google Drive' : 'D:\\Filmes')}</span>
+                      <span>{item.destinationPath || (item.destination === 'drive' ? 'Google Drive' : (storage?.savePath || 'Pasta Local'))}</span>
                     </div>
                   </div>
                 </div>

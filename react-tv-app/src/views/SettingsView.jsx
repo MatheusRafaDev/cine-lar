@@ -11,7 +11,11 @@ import {
   clearAllWatchHistory,
   getServerDetailedStatus,
   getStorageTelemetry,
-  executeLibraryOrganization
+  getLibraryOrganizePreview,
+  executeLibraryOrganization,
+  getDownloadSettings,
+  updateDownloadSettings,
+  updateSavePath
 } from '../services/api';
 
 const SETTINGS_CATEGORIES = [
@@ -44,6 +48,15 @@ export function SettingsView({
   const isElectron = typeof window !== 'undefined' && Boolean(window.electronAPI?.isElectron);
   const [desktopSettings, setDesktopSettings] = useState({ minimizeToTray: true, openAtLogin: false });
   const [appInfo, setAppInfo] = useState(null);
+  const [downloadSettings, setDownloadSettings] = useState({
+    maxConcurrentDownloads: 3,
+    pauseDownloadsDuringStream: true,
+    autoCleanOnComplete: true,
+    savePath: ''
+  });
+  const [savePathInput, setSavePathInput] = useState('');
+  const [isSavingPath, setIsSavingPath] = useState(false);
+  const [organizePreview, setOrganizePreview] = useState(null);
 
   const categoryRefs = useRef([]);
   const actionRefs = useRef([]);
@@ -64,7 +77,19 @@ export function SettingsView({
 
   // Carrega status detalhado e telemetria de armazenamento ao abrir ou reconectar
   useEffect(() => {
-    getServerDetailedStatus().then(st => setDetailedStatus(st)).catch(() => {});
+    getServerDetailedStatus().then(st => {
+      setDetailedStatus(st);
+      if (st?.savePath) setSavePathInput(st.savePath);
+      if (st?.downloadSettings) {
+        setDownloadSettings(prev => ({ ...prev, ...st.downloadSettings, savePath: st.savePath || prev.savePath }));
+      }
+    }).catch(() => {});
+    getDownloadSettings().then(ds => {
+      if (ds && !ds.error) {
+        setDownloadSettings(ds);
+        if (ds.savePath) setSavePathInput(ds.savePath);
+      }
+    }).catch(() => {});
     getStorageTelemetry().then(st => setStorageData(st)).catch(() => {});
     setDriveConfigState(getDriveConfig());
     if (isElectron) {
@@ -130,7 +155,7 @@ export function SettingsView({
 
   const handleRescan = async () => {
     setIsRescanning(true);
-    showToast('Re-escaneando pasta local D:\\Filmes...');
+    showToast('Re-escaneando sua pasta de biblioteca...');
     try {
       const res = await rescanLocalLibrary();
       if (res && res.success !== false) {
@@ -146,6 +171,53 @@ export function SettingsView({
     }
   };
 
+  const handleUpdateDownloadSetting = async (patch, message = 'Preferência de download atualizada!') => {
+    const optimistic = { ...downloadSettings, ...patch };
+    setDownloadSettings(optimistic);
+    const res = await updateDownloadSettings(patch);
+    if (res && res.success) {
+      setDownloadSettings(prev => ({ ...prev, ...res }));
+      showToast(message);
+    } else {
+      showToast(res?.error || 'Não foi possível salvar a preferência.');
+    }
+  };
+
+  const handleSaveCustomPath = async () => {
+    const trimmed = (savePathInput || '').trim();
+    if (!trimmed) {
+      showToast('Informe um caminho de pasta válido.');
+      return;
+    }
+    setIsSavingPath(true);
+    try {
+      const res = await updateSavePath(trimmed);
+      if (res?.success) {
+        setSavePathInput(res.savePath || trimmed);
+        setDownloadSettings(prev => ({ ...prev, savePath: res.savePath || trimmed }));
+        showToast(`Pasta de downloads alterada para ${res.savePath || trimmed}`);
+        onRefreshLibrary(true);
+      } else {
+        showToast(res?.error || 'Não foi possível alterar a pasta.');
+      }
+    } finally {
+      setIsSavingPath(false);
+    }
+  };
+
+  const handleAnalyzeLibrary = async () => {
+    try {
+      const preview = await getLibraryOrganizePreview();
+      if (preview && !preview.error) {
+        setOrganizePreview(preview);
+      } else {
+        showToast(preview?.error || 'Não foi possível analisar a biblioteca.');
+      }
+    } catch (err) {
+      showToast(`Erro ao analisar: ${err.message}`);
+    }
+  };
+
   const [isOrganizing, setIsOrganizing] = useState(false);
   const handleOrganizeLibrary = async () => {
     setIsOrganizing(true);
@@ -154,6 +226,7 @@ export function SettingsView({
       const res = await executeLibraryOrganization();
       if (res?.success) {
         const r = res.result || {};
+        setOrganizePreview(null);
         showToast(`Sucesso! ${r.renamedFolders || 0} pastas padronizadas, ${r.deletedJunkFiles || 0} propagandas removidas.`);
         if (onRefreshLibrary) onRefreshLibrary(true);
       } else {
@@ -489,6 +562,117 @@ export function SettingsView({
                 </div>
               )}
 
+              {/* Motor de Downloads & Organização Automática */}
+              <div style={{ background: 'rgba(255, 255, 255, 0.04)', padding: '20px', borderRadius: '14px', marginBottom: '16px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                <div>
+                  <div style={{ fontSize: '15px', fontWeight: 700, color: '#FFFFFF' }}>Downloads & Desempenho</div>
+                  <div style={{ fontSize: '13px', color: 'var(--text-muted)', marginTop: '2px' }}>
+                    Ajuste a fila simultânea, prioridade para filmes em execução e limpeza automática pós-download.
+                  </div>
+                </div>
+
+                <div>
+                  <div style={{ fontSize: '13px', fontWeight: 600, color: '#cbd5e1', marginBottom: '8px' }}>
+                    Downloads simultâneos máximos
+                  </div>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    {[1, 2, 3, 4, 5, 6].map(n => {
+                      const active = Number(downloadSettings.maxConcurrentDownloads || 3) === n;
+                      return (
+                        <button
+                          key={n}
+                          type="button"
+                          className={`tv-btn ${active ? 'tv-btn-primary' : 'tv-btn-secondary'}`}
+                          onClick={() => handleUpdateDownloadSetting({ maxConcurrentDownloads: n }, `Fila ajustada para até ${n} download(s) simultâneo(s)!`)}
+                          style={{ padding: '8px 16px', borderRadius: '10px', fontWeight: 700, minWidth: '48px' }}
+                        >
+                          {n}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="tv-btn tv-btn-secondary"
+                    onClick={() => handleUpdateDownloadSetting(
+                      { pauseDownloadsDuringStream: !downloadSettings.pauseDownloadsDuringStream },
+                      !downloadSettings.pauseDownloadsDuringStream
+                        ? 'Modo Cinema ativado: downloads pausam durante streams.'
+                        : 'Modo Cinema desativado.'
+                    )}
+                    style={{
+                      padding: '10px 16px',
+                      borderRadius: '10px',
+                      fontWeight: 600,
+                      fontSize: '13px',
+                      background: downloadSettings.pauseDownloadsDuringStream ? 'rgba(139, 92, 246, 0.22)' : 'rgba(255,255,255,0.08)'
+                    }}
+                  >
+                    <span className="material-icons" style={{ fontSize: '18px', color: downloadSettings.pauseDownloadsDuringStream ? '#c4b5fd' : '#94a3b8' }}>
+                      {downloadSettings.pauseDownloadsDuringStream ? 'check_box' : 'check_box_outline_blank'}
+                    </span>
+                    <span>Priorizar Streaming (Modo Cinema)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="tv-btn tv-btn-secondary"
+                    onClick={() => handleUpdateDownloadSetting(
+                      { autoCleanOnComplete: !downloadSettings.autoCleanOnComplete },
+                      !downloadSettings.autoCleanOnComplete
+                        ? 'Limpeza automática pós-download ativada.'
+                        : 'Limpeza automática pós-download desativada.'
+                    )}
+                    style={{
+                      padding: '10px 16px',
+                      borderRadius: '10px',
+                      fontWeight: 600,
+                      fontSize: '13px',
+                      background: downloadSettings.autoCleanOnComplete ? 'rgba(34, 197, 94, 0.2)' : 'rgba(255,255,255,0.08)'
+                    }}
+                  >
+                    <span className="material-icons" style={{ fontSize: '18px', color: downloadSettings.autoCleanOnComplete ? '#4ade80' : '#94a3b8' }}>
+                      {downloadSettings.autoCleanOnComplete ? 'check_box' : 'check_box_outline_blank'}
+                    </span>
+                    <span>Remover propagandas ao concluir</span>
+                  </button>
+                </div>
+
+                {serverStatus === 'online' && (
+                  <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap', paddingTop: '6px', borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+                    <input
+                      type="text"
+                      value={savePathInput}
+                      onChange={(e) => setSavePathInput(e.target.value)}
+                      placeholder="Pasta de downloads locais (ex: D:\Filmes)"
+                      style={{
+                        flex: 1,
+                        minWidth: '220px',
+                        padding: '10px 14px',
+                        background: 'rgba(0, 0, 0, 0.45)',
+                        border: '1px solid rgba(255, 255, 255, 0.16)',
+                        borderRadius: '10px',
+                        color: '#FFF',
+                        fontSize: '13px'
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="tv-btn tv-btn-secondary"
+                      onClick={handleSaveCustomPath}
+                      disabled={isSavingPath}
+                      style={{ padding: '10px 18px', borderRadius: '10px', fontWeight: 700, fontSize: '13px' }}
+                    >
+                      <span className="material-icons" style={{ fontSize: '17px' }}>save</span>
+                      <span>{isSavingPath ? 'Aplicando...' : 'Aplicar Pasta'}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
               {/* Atualizar Biblioteca */}
               <div style={{ background: 'rgba(255, 255, 255, 0.04)', padding: '20px', borderRadius: '14px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '16px' }}>
                 <div>
@@ -510,23 +694,44 @@ export function SettingsView({
               </div>
 
               {/* Organizador de Pastas */}
-              <div style={{ background: 'rgba(255, 255, 255, 0.04)', padding: '20px', borderRadius: '14px', marginTop: '16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '16px' }}>
-                <div>
-                  <div style={{ fontSize: '15px', fontWeight: 700, color: '#FFFFFF' }}>Organizar Pastas e Nomes</div>
-                  <div style={{ fontSize: '13px', color: 'var(--text-muted)', marginTop: '4px' }}>
-                    Padroniza nomes de filmes e remove arquivos extras indesejados.
+              <div style={{ background: 'rgba(255, 255, 255, 0.04)', padding: '20px', borderRadius: '14px', marginTop: '16px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '16px', flexWrap: 'wrap' }}>
+                  <div>
+                    <div style={{ fontSize: '15px', fontWeight: 700, color: '#FFFFFF' }}>Organizar Pastas e Nomes</div>
+                    <div style={{ fontSize: '13px', color: 'var(--text-muted)', marginTop: '4px' }}>
+                      Padroniza pastas em &quot;Título (Ano)&quot;, move arquivos soltos e remove propagandas extras.
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="tv-btn tv-btn-secondary"
+                      onClick={handleAnalyzeLibrary}
+                      style={{ padding: '11px 18px', borderRadius: '10px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px' }}
+                    >
+                      <span className="material-icons" style={{ fontSize: '17px' }}>fact_check</span>
+                      <span>Analisar</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="tv-btn tv-btn-secondary"
+                      onClick={handleOrganizeLibrary}
+                      disabled={isOrganizing}
+                      style={{ padding: '11px 22px', borderRadius: '10px', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '8px' }}
+                    >
+                      <span className="material-icons" style={{ fontSize: '18px' }}>auto_fix_high</span>
+                      <span>{isOrganizing ? 'Organizando...' : 'Organizar Agora'}</span>
+                    </button>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  className="tv-btn tv-btn-secondary"
-                  onClick={handleOrganizeLibrary}
-                  disabled={isOrganizing}
-                  style={{ padding: '12px 24px', borderRadius: '10px', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '8px' }}
-                >
-                  <span className="material-icons" style={{ fontSize: '18px' }}>auto_fix_high</span>
-                  <span>{isOrganizing ? 'Organizando...' : 'Organizar Agora'}</span>
-                </button>
+                {organizePreview && (
+                  <div style={{ marginTop: '14px', padding: '12px 14px', borderRadius: '10px', background: 'rgba(0,0,0,0.32)', fontSize: '13px', color: '#cbd5e1', display: 'flex', gap: '16px', flexWrap: 'wrap' }}>
+                    <span>Pastas a padronizar: <strong>{organizePreview.folderRenames?.length || 0}</strong></span>
+                    <span>Arquivos a renomear: <strong>{organizePreview.fileRenames?.length || 0}</strong></span>
+                    <span>Arquivos soltos: <strong>{organizePreview.looseFiles?.length || 0}</strong></span>
+                    <span>Propagandas extras: <strong>{organizePreview.junkFiles?.length || 0}</strong></span>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -656,12 +861,14 @@ export function SettingsView({
                 </div>
               </div>
 
-              {/* Disco Local D:\Filmes */}
+              {/* Disco Local */}
               <div style={{ background: 'rgba(255, 255, 255, 0.04)', padding: '20px', borderRadius: '14px', marginBottom: '20px' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <span className="material-icons" style={{ color: '#10B981', fontSize: '20px' }}>folder</span>
-                    <strong style={{ fontSize: '15px', color: '#FFF' }}>Disco Local PC (D:\Filmes)</strong>
+                    <strong style={{ fontSize: '15px', color: '#FFF' }}>
+                      Disco Local PC ({storageData?.local?.path || detailedStatus?.savePath || 'Pasta Local'})
+                    </strong>
                   </div>
                   <span style={{ fontSize: '13px', color: '#34D399', fontWeight: 700 }}>
                     {storageData?.local?.freeGB ? `${storageData.local.freeGB} GB Livres` : (detailedStatus?.freeSpaceGB ? `${detailedStatus.freeSpaceGB} GB Livres` : 'Calculando...')}

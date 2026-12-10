@@ -1,11 +1,30 @@
 import React, { useEffect, useRef } from 'react';
 import { LocalMovieCard } from '../components/LocalMovieCard';
 
+const LOCAL_TYPE_OPTIONS = [
+  { id: 'all', label: 'Tudo' },
+  { id: 'movies', label: 'Filmes' },
+  { id: 'series', label: 'Séries' }
+];
+
+const LOCAL_SORT_OPTIONS = [
+  { id: 'recent', label: 'Mais recentes' },
+  { id: 'title', label: 'Nome (A–Z)' },
+  { id: 'year', label: 'Ano (Mais novos)' },
+  { id: 'size', label: 'Maior tamanho' }
+];
+
 export function LocalFolderView({
   localLibrary = {},
   filters = [],
   activeFilter = 'all',
   onSelectFilter = () => {},
+  typeFilter = 'all',
+  onChangeTypeFilter = () => {},
+  sortBy = 'recent',
+  onChangeSort = () => {},
+  searchQuery = '',
+  onSearchChange = () => {},
   gridRows = [],
   activeZone = 'rows',
   localFilterIndex = 0,
@@ -35,13 +54,13 @@ export function LocalFolderView({
   const count = localLibrary.count || (localLibrary.movies ? localLibrary.movies.length : 0);
   const totalSize = localLibrary.totalSize || '';
   const franchisesCount = localLibrary.franchises ? localLibrary.franchises.length : 0;
-  const savePath = localLibrary.savePath || 'D:\\Filmes';
+  const seriesCount = localLibrary.series ? localLibrary.series.length : 0;
+  const savePath = localLibrary.savePath || 'Pasta Local';
 
   const isOffline = serverStatus === 'offline';
   const isCollectionsMode = !isOffline && activeFilter === 'collections';
   const isDriveMode = isOffline || activeFilter === 'gdrive';
   const isLocalOnlyMode = !isOffline && activeFilter === 'local-only';
-  const isAllMode = !isOffline && activeFilter === 'all';
   const filteredMovieCount = gridRows.reduce((acc, r) => acc + (r.movies ? r.movies.length : 0), 0);
 
   const viewTitle = isOffline || isDriveMode
@@ -49,24 +68,24 @@ export function LocalFolderView({
     : isLocalOnlyMode
     ? 'Pasta Local (PC)'
     : isCollectionsMode
-    ? 'Coleções & Franquias'
-    : 'Todos os Arquivos';
+    ? 'Coleções & Séries Salvas'
+    : 'Acervo Completo';
 
   const viewLocationPath = isOffline || isDriveMode
-    ? 'Google Drive (Acesso Direto à Nuvem)'
+    ? 'Google Drive Sincronizado'
     : isLocalOnlyMode
-    ? 'D:\\Filmes (Local PC)'
+    ? savePath
     : isCollectionsMode
-    ? 'D:\\Filmes\\Franquias'
-    : 'D:\\Filmes (Local) + G:\\Meu Drive (Nuvem)';
+    ? `${savePath} • Coleções`
+    : `${savePath} + Nuvem`;
 
   const viewStatsLabel = isOffline || isDriveMode
-    ? `${filteredMovieCount} ${filteredMovieCount === 1 ? 'filme na nuvem' : 'filmes na nuvem'}`
+    ? `${filteredMovieCount} ${filteredMovieCount === 1 ? 'título na nuvem' : 'títulos na nuvem'}`
     : isLocalOnlyMode
-    ? `${filteredMovieCount} filmes no PC`
+    ? `${filteredMovieCount} ${filteredMovieCount === 1 ? 'título no PC' : 'títulos no PC'}${totalSize ? ` • ${totalSize}` : ''}`
     : isCollectionsMode
-    ? `${franchisesCount} franquias • ${filteredMovieCount} filmes`
-    : `${filteredMovieCount || count} filmes no total`;
+    ? `${franchisesCount} franquias • ${seriesCount} séries • ${filteredMovieCount} títulos`
+    : `${filteredMovieCount || count} títulos no total${totalSize ? ` • ${totalSize}` : ''}`;
 
   return (
     <div className="tv-view-container tv-local-view" style={{ paddingTop: '76px' }}>
@@ -83,13 +102,13 @@ export function LocalFolderView({
           </span>
           {serverStatus === 'online' ? (
             <span className="tv-badge-pill" style={{ background: 'rgba(34, 197, 94, 0.2)', color: '#4ade80', borderColor: 'rgba(34, 197, 94, 0.4)' }}>
-              <span className="material-icons" style={{ fontSize: '14px', marginRight: '4px' }}>desktop_windows</span>
-              PC Ligado: Local + Drive + Torrent Streaming
+              <span className="material-icons" style={{ fontSize: '14px', marginRight: '4px' }}>check_circle</span>
+              Acervo Online
             </span>
           ) : (
             <span className="tv-badge-pill" style={{ background: 'rgba(66, 133, 244, 0.2)', color: '#8AB4F8', borderColor: 'rgba(66, 133, 244, 0.4)' }}>
               <span className="material-icons" style={{ fontSize: '14px', marginRight: '4px' }}>cloud</span>
-              PC Desligado: Acesso Direto via Google Drive
+              Modo Nuvem (PC Desligado)
             </span>
           )}
         </div>
@@ -115,6 +134,67 @@ export function LocalFolderView({
                 </button>
               );
             })}
+          </div>
+        </div>
+      )}
+
+      {/* 2.1 Barra de Organização, Filtro por Tipo e Ordenação */}
+      {(count > 0 || filteredMovieCount > 0 || searchQuery || typeFilter !== 'all') && (
+        <div className="tv-organizer-toolbar" style={{ marginBottom: '22px' }}>
+          {!isCollectionsMode ? (
+            <div className="tv-filter-chips">
+              {LOCAL_TYPE_OPTIONS.map(opt => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`tv-filter-chip ${typeFilter === opt.id ? 'active' : ''}`}
+                  onClick={() => onChangeTypeFilter(opt.id)}
+                >
+                  <span>{opt.label}</span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div style={{ fontSize: '13px', color: 'var(--text-muted)', fontWeight: 600 }}>
+              Exibindo franquias, séries e títulos avulsos organizados
+            </div>
+          )}
+
+          <div className="tv-toolbar-controls">
+            <div className="tv-toolbar-search">
+              <span className="material-icons" style={{ fontSize: '16px', color: 'var(--text-muted)' }}>search</span>
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => onSearchChange(e.target.value)}
+                placeholder="Buscar nos arquivos..."
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => onSearchChange('')}
+                  style={{ color: 'var(--text-muted)', display: 'flex', cursor: 'pointer' }}
+                  title="Limpar busca"
+                >
+                  <span className="material-icons" style={{ fontSize: '15px' }}>close</span>
+                </button>
+              )}
+            </div>
+
+            {!isCollectionsMode && (
+              <label className="tv-sort-box" title="Ordenar biblioteca local">
+                <span className="material-icons" style={{ fontSize: '16px' }}>sort</span>
+                <select
+                  value={sortBy}
+                  onChange={(e) => onChangeSort(e.target.value)}
+                  className="tv-sort-select"
+                >
+                  {LOCAL_SORT_OPTIONS.map(s => (
+                    <option key={s.id} value={s.id}>{s.label}</option>
+                  ))}
+                </select>
+              </label>
+            )}
           </div>
         </div>
       )}

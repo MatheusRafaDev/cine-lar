@@ -852,6 +852,50 @@ export async function boostDownload(id) {
   }
 }
 
+export async function batchDownloads(action) {
+  try {
+    return await request('/api/downloads/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action })
+    });
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+}
+
+export async function getDownloadSettings() {
+  try {
+    return await request('/api/settings/downloads');
+  } catch (err) {
+    return { error: err.message };
+  }
+}
+
+export async function updateDownloadSettings(settings = {}) {
+  try {
+    return await request('/api/settings/downloads', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(settings)
+    });
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+}
+
+export async function updateSavePath(savePath) {
+  try {
+    return await request('/api/settings/save-path', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ savePath })
+    });
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+}
+
 // 8. Iniciar download explícito
 export async function startDownload(params) {
   try {

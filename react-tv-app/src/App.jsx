@@ -32,6 +32,7 @@ import {
   switchDownloadDestination,
   prioritizeDownload,
   boostDownload,
+  batchDownloads,
   getWatchHistory,
   syncWatchHistoryWithServer,
   getSavedProgress,
@@ -75,12 +76,20 @@ export function App() {
     savePath: 'D:\\Filmes'
   });
   const [localFilterId, setLocalFilterId] = useState('local-only');
+  const [localTypeFilter, setLocalTypeFilter] = useState('all');
+  const [localSortBy, setLocalSortBy] = useState('recent');
+  const [localSearchQuery, setLocalSearchQuery] = useState('');
   const [driveMovies, setDriveMovies] = useState([]);
   const [downloads, setDownloads] = useState([]);
+  const [downloadFilterId, setDownloadFilterId] = useState('all');
+  const [downloadSortBy, setDownloadSortBy] = useState('smart');
+  const [downloadSearchQuery, setDownloadSearchQuery] = useState('');
   const [downloadsStorage, setDownloadsStorage] = useState(null);
   const [downloadsStats, setDownloadsStats] = useState(null);
   const [watchHistory, setWatchHistory] = useState([]);
   const [favorites, setFavorites] = useState([]);
+  const [favoritesFilterType, setFavoritesFilterType] = useState('all');
+  const [favoritesSortBy, setFavoritesSortBy] = useState('recent');
   const [selectedMovie, setSelectedMovie] = useState(null);
   const [selectedFranchise, setSelectedFranchise] = useState(null);
   const [relatedFranchises, setRelatedFranchises] = useState([]);
@@ -612,17 +621,45 @@ export function App() {
     };
 
     const effectiveFilterId = serverStatus === 'offline' ? 'gdrive' : localFilterId;
+    const normStr = (val) => String(val || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const qNorm = normStr(localSearchQuery.trim());
 
-    // 1. Apenas Pasta Local do PC (D:\Filmes, excluindo qualquer pasta da nuvem)
+    const applyLocalFilterAndSort = (items = []) => {
+      let filtered = items;
+      if (localTypeFilter === 'series') {
+        filtered = filtered.filter(m => Boolean(m.isSeries || m.type === 'series'));
+      } else if (localTypeFilter === 'movies') {
+        filtered = filtered.filter(m => !m.isSeries && m.type !== 'series');
+      }
+      if (qNorm) {
+        filtered = filtered.filter(m => {
+          const hay = normStr(`${m.title || ''} ${m.originalTitle || ''} ${m.cleanName || ''} ${m.franchise || ''}`);
+          return qNorm.split(/\s+/).every(tok => hay.includes(tok));
+        });
+      }
+      const arr = [...filtered];
+      if (localSortBy === 'title') {
+        arr.sort((a, b) => String(a.title || a.cleanName || '').localeCompare(String(b.title || b.cleanName || ''), 'pt-BR'));
+      } else if (localSortBy === 'year') {
+        arr.sort((a, b) => (parseInt(b.year, 10) || 0) - (parseInt(a.year, 10) || 0) || String(a.title || '').localeCompare(String(b.title || ''), 'pt-BR'));
+      } else if (localSortBy === 'size') {
+        arr.sort((a, b) => (b.sizeBytes || 0) - (a.sizeBytes || 0));
+      } else {
+        arr.sort((a, b) => new Date(b.addedAt || b.mtime || 0).getTime() - new Date(a.addedAt || a.mtime || 0).getTime());
+      }
+      return arr;
+    };
+
+    // 1. Apenas Pasta Local do PC
     if (effectiveFilterId === 'local-only') {
       const all = localLibrary?.movies || [];
-      const pcOnly = all.filter(m => !isStrictDriveMovie(m));
+      const pcOnly = applyLocalFilterAndSort(all.filter(m => !isStrictDriveMovie(m)));
       const rows = [];
       for (let i = 0; i < pcOnly.length; i += COL_COUNT) {
         rows.push({
           id: `local-only-grid-${i}`,
-          title: i === 0 ? 'Filmes na Pasta Local do PC (D:\\Filmes)' : '',
-          subtitle: i === 0 ? `${pcOnly.length} ${pcOnly.length === 1 ? 'filme salvo' : 'filmes salvos'} no computador` : '',
+          title: i === 0 ? 'Acervo Local no Computador' : '',
+          subtitle: i === 0 ? `${pcOnly.length} ${pcOnly.length === 1 ? 'título salvo' : 'títulos salvos'} no computador` : '',
           icon: 'folder',
           movies: pcOnly.slice(i, i + COL_COUNT)
         });
@@ -630,15 +667,15 @@ export function App() {
       return rows;
     }
 
-    // 2. Modo Nuvem / Google Drive (G:\Meu Drive\cinelar) - NUNCA exibe arquivos do disco D:
+    // 2. Modo Nuvem / Google Drive
     if (effectiveFilterId === 'gdrive') {
-      const gMovies = (driveMovies || []).filter(isStrictDriveMovie);
+      const gMovies = applyLocalFilterAndSort((driveMovies || []).filter(isStrictDriveMovie));
       const rows = [];
       for (let i = 0; i < gMovies.length; i += COL_COUNT) {
         rows.push({
           id: `gdrive-grid-${i}`,
           title: i === 0 ? 'Filmes na Nuvem (Google Drive)' : '',
-          subtitle: i === 0 ? `${gMovies.length} ${gMovies.length === 1 ? 'filme disponível' : 'filmes disponíveis'} sincronizados com Google Drive` : '',
+          subtitle: i === 0 ? `${gMovies.length} ${gMovies.length === 1 ? 'título disponível' : 'títulos disponíveis'} no Google Drive` : '',
           icon: 'cloud',
           movies: gMovies.slice(i, i + COL_COUNT)
         });
@@ -646,11 +683,13 @@ export function App() {
       return rows;
     }
 
-    // 3. Modo Franquias (Coleções Agrupadas)
+    // 3. Modo Coleções (Franquias + Séries + Avulsos)
     if (effectiveFilterId === 'collections') {
       const rows = [];
       (localLibrary?.franchises || []).forEach(f => {
-        const fMovies = f.movies || [];
+        const fMovies = qNorm
+          ? (f.movies || []).filter(m => normStr(`${m.title || ''} ${f.name || ''}`).includes(qNorm))
+          : (f.movies || []);
         for (let i = 0; i < fMovies.length; i += COL_COUNT) {
           rows.push({
             id: `franchise-${f.name}-${i}`,
@@ -662,13 +701,30 @@ export function App() {
         }
       });
 
+      (localLibrary?.series || []).forEach(s => {
+        const sEpisodes = qNorm
+          ? (s.episodes || []).filter(m => normStr(`${m.title || ''} ${s.name || ''}`).includes(qNorm))
+          : (s.episodes || []);
+        for (let i = 0; i < sEpisodes.length; i += COL_COUNT) {
+          rows.push({
+            id: `series-col-${s.name}-${i}`,
+            title: i === 0 ? `Série: ${s.name}` : '',
+            subtitle: i === 0 ? `${sEpisodes.length} ${sEpisodes.length === 1 ? 'episódio salvo' : 'episódios salvos'}` : '',
+            icon: 'tv',
+            movies: sEpisodes.slice(i, i + COL_COUNT)
+          });
+        }
+      });
+
       if (localLibrary?.standaloneMovies && localLibrary.standaloneMovies.length > 0) {
-        const stMovies = localLibrary.standaloneMovies;
+        const stMovies = qNorm
+          ? localLibrary.standaloneMovies.filter(m => normStr(`${m.title || ''} ${m.cleanName || ''}`).includes(qNorm))
+          : localLibrary.standaloneMovies;
         for (let i = 0; i < stMovies.length; i += COL_COUNT) {
           rows.push({
             id: `standalone-${i}`,
             title: i === 0 ? 'Filmes Avulsos' : '',
-            subtitle: i === 0 ? `${stMovies.length} filmes individuais salvos no disco` : '',
+            subtitle: i === 0 ? `${stMovies.length} títulos individuais salvos no disco` : '',
             icon: 'movie',
             movies: stMovies.slice(i, i + COL_COUNT)
           });
@@ -677,35 +733,129 @@ export function App() {
       return rows;
     }
 
-    // 4. Modo Padrão: 'all' (Todos os Arquivos - Local PC + Google Drive)
-    const allMovies = localLibrary?.movies || [];
+    // 4. Modo Padrão: 'all' (Local PC + Google Drive)
+    const allMovies = applyLocalFilterAndSort(localLibrary?.movies || []);
     const rows = [];
     for (let i = 0; i < allMovies.length; i += COL_COUNT) {
       rows.push({
         id: `all-grid-${i}`,
-        title: i === 0 ? 'Todos os Arquivos (Pasta Local + Google Drive)' : '',
-        subtitle: i === 0 ? `${allMovies.length} filmes no total salvos no PC e sincronizados` : '',
+        title: i === 0 ? 'Acervo Completo (PC + Nuvem)' : '',
+        subtitle: i === 0 ? `${allMovies.length} títulos salvos no PC e sincronizados` : '',
         icon: 'auto_awesome_motion',
         movies: allMovies.slice(i, i + COL_COUNT)
       });
     }
     return rows;
-  }, [localLibrary, localFilterId, driveMovies, serverStatus, gridColumns]);
+  }, [localLibrary, localFilterId, localTypeFilter, localSortBy, localSearchQuery, driveMovies, serverStatus, gridColumns]);
+
+  const filteredFavorites = useMemo(() => {
+    if (!favorites || favorites.length === 0) return [];
+    let list = [...favorites];
+    if (favoritesFilterType === 'series') {
+      list = list.filter(m => m.type === 'series' || m.isSeries);
+    } else if (favoritesFilterType === 'movie') {
+      list = list.filter(m => m.type !== 'series' && !m.isSeries);
+    } else if (favoritesFilterType === 'local') {
+      list = list.filter(m => Boolean(m.isLocal || m.is_local || m.filePath || m.videoPath));
+    }
+
+    if (favoritesSortBy === 'title') {
+      list.sort((a, b) => String(a.title || '').localeCompare(String(b.title || ''), 'pt-BR'));
+    } else if (favoritesSortBy === 'year') {
+      list.sort((a, b) => (parseInt(b.year, 10) || 0) - (parseInt(a.year, 10) || 0));
+    } else if (favoritesSortBy === 'rating') {
+      list.sort((a, b) => (parseFloat(b.rating) || 0) - (parseFloat(a.rating) || 0));
+    }
+    return list;
+  }, [favorites, favoritesFilterType, favoritesSortBy]);
 
   // Seções e linhas em grade full-page responsivo para a visualização de Favoritos
   const favoritesGridRows = useMemo(() => {
     const COL_COUNT = gridColumns;
-    if (!favorites || favorites.length === 0) return [];
+    if (!filteredFavorites || filteredFavorites.length === 0) return [];
     const rows = [];
-    for (let i = 0; i < favorites.length; i += COL_COUNT) {
+    for (let i = 0; i < filteredFavorites.length; i += COL_COUNT) {
       rows.push({
         id: `fav-grid-${i}`,
         title: '',
-        movies: favorites.slice(i, i + COL_COUNT)
+        movies: filteredFavorites.slice(i, i + COL_COUNT)
       });
     }
     return rows;
-  }, [favorites, gridColumns]);
+  }, [filteredFavorites, gridColumns]);
+
+  const downloadCounts = useMemo(() => {
+    const counts = { active: 0, queued: 0, paused: 0, completed: 0, error: 0 };
+    for (const d of downloads) {
+      if (!d) continue;
+      const isDone = d.status === 'completed' || d.stage === 'completed' || (parseFloat(d.progress) || 0) >= 100;
+      const isError = d.status === 'error' || d.stage === 'error' || Boolean(d.errorMessage);
+      const isQueued = !isDone && !isError && (d.isQueued || d.status === 'queued' || d.stage === 'queued');
+      const isPaused = !isDone && !isError && !isQueued && Boolean(d.isPaused || d.status === 'paused' || d.stage === 'paused');
+      if (isError) counts.error++;
+      else if (isDone) counts.completed++;
+      else if (isQueued) counts.queued++;
+      else if (isPaused) counts.paused++;
+      else counts.active++;
+    }
+    return counts;
+  }, [downloads]);
+
+  const visibleDownloads = useMemo(() => {
+    const classify = (d) => {
+      const isDone = d.status === 'completed' || d.stage === 'completed' || (parseFloat(d.progress) || 0) >= 100;
+      const isError = d.status === 'error' || d.stage === 'error' || Boolean(d.errorMessage);
+      const isQueued = !isDone && !isError && (d.isQueued || d.status === 'queued' || d.stage === 'queued');
+      const isPaused = !isDone && !isError && !isQueued && Boolean(d.isPaused || d.status === 'paused' || d.stage === 'paused');
+      if (isError) return 'error';
+      if (isDone) return 'completed';
+      if (isQueued) return 'queued';
+      if (isPaused) return 'paused';
+      return 'active';
+    };
+
+    const q = downloadSearchQuery.trim().toLowerCase();
+    let list = downloads.filter(d => {
+      if (!d) return false;
+      if (downloadFilterId !== 'all' && classify(d) !== downloadFilterId) return false;
+      if (q) {
+        const hay = `${d.title || ''} ${d.groupName || ''} ${d.quality || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const stagePriority = { downloading: 0, connecting: 1, searching_peers: 2, stream_paused: 3, queued: 4, error: 5, paused: 6, completed: 7 };
+    list = [...list].sort((a, b) => {
+      if (downloadSortBy === 'progress') {
+        return (parseFloat(b.progress) || 0) - (parseFloat(a.progress) || 0);
+      }
+      if (downloadSortBy === 'speed') {
+        return (b.downloadSpeedBytes || 0) - (a.downloadSpeedBytes || 0) || ((parseFloat(b.progress) || 0) - (parseFloat(a.progress) || 0));
+      }
+      if (downloadSortBy === 'recent') {
+        return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+      }
+      if (downloadSortBy === 'name') {
+        return String(a.title || '').localeCompare(String(b.title || ''), 'pt-BR');
+      }
+      if (downloadSortBy === 'size') {
+        return (b.totalBytes || 0) - (a.totalBytes || 0);
+      }
+      const pA = stagePriority[a.stage] ?? 9;
+      const pB = stagePriority[b.stage] ?? 9;
+      if (pA !== pB) return pA - pB;
+      if (a.stage === 'queued' && b.stage === 'queued') {
+        return (a.queuePosition || 999) - (b.queuePosition || 999);
+      }
+      if (a.stage === 'completed' && b.stage === 'completed') {
+        return new Date(b.completedAt || b.createdAt || 0).getTime() - new Date(a.completedAt || a.createdAt || 0).getTime();
+      }
+      return (parseFloat(b.progress) || 0) - (parseFloat(a.progress) || 0);
+    });
+
+    return list;
+  }, [downloads, downloadFilterId, downloadSortBy, downloadSearchQuery]);
 
   // Mapeamento otimizado de filmes locais (D:\Filmes) e nuvem (Google Drive) para marcar badges nos cards
   const localMatchMap = useMemo(() => {
@@ -1003,13 +1153,13 @@ export function App() {
   }, [effectiveContentTab, activeTab, enrichedHomeSections, enrichedMoviesTabSections, enrichedSeriesGenreSections, franchiseSections, favoritesGridRows, localGridRows]);
 
   const rowCount = useMemo(() => {
-    if (activeTab === 'downloads') return Math.max(1, downloads.length);
+    if (activeTab === 'downloads') return Math.max(1, visibleDownloads.length);
     if (activeTab === 'search') return 1;
     if (activeTab === 'settings') return 5;
     if (activeTab === 'favorites') return Math.max(1, favoritesGridRows.length);
     if (activeTab === 'local') return Math.max(1, localGridRows.length);
     return Math.max(1, currentSections.length);
-  }, [activeTab, downloads.length, favoritesGridRows.length, localGridRows.length, currentSections.length]);
+  }, [activeTab, visibleDownloads.length, favoritesGridRows.length, localGridRows.length, currentSections.length]);
 
 
 
@@ -1066,10 +1216,10 @@ export function App() {
 
   const getColCount = useCallback((rIdx) => {
     if (activeTab === 'downloads') {
-      const item = downloads[rIdx];
+      const item = visibleDownloads[rIdx];
       const isDone = item && (item.status === 'completed' || (item.progress && item.progress >= 100));
       if (!item || isDone) return isDone ? 2 : 3;
-      const isPaused = Boolean(item.isPaused || item.status === 'paused' || item.stage === 'paused');
+      const isPaused = Boolean(item.isPaused || item.status === 'paused' || item.stage === 'paused' || item.isPausedForStream || item.stage === 'stream_paused');
       const isError = item.status === 'error' || item.stage === 'error' || Boolean(item.errorMessage);
       const isQueued = Boolean(item.isQueued || item.status === 'queued' || item.stage === 'queued');
       const canBoost = !isPaused && !isError && !isQueued && ((item.numPeers || 0) < 3 || item.stage === 'searching_peers' || item.stage === 'connecting');
@@ -1090,7 +1240,7 @@ export function App() {
       return hasSeeMore ? sec.movies.length + 1 : sec.movies.length;
     }
     return 1;
-  }, [activeTab, downloads, favoritesGridRows, localGridRows, currentSections]);
+  }, [activeTab, visibleDownloads, favoritesGridRows, localGridRows, currentSections]);
 
   // Iniciar reprodução de filme ou abrir modal de série com retomada inteligente
   const handlePlayMovieDirect = useCallback(async (movie) => {
@@ -1414,6 +1564,22 @@ export function App() {
     refreshDownloadsInfo();
   }, [refreshDownloadsInfo, showToast]);
 
+  const handleBatchDownloads = useCallback(async (action) => {
+    const labels = {
+      'pause-all': 'Todos os downloads ativos e na fila foram pausados.',
+      'resume-all': 'Downloads retomados na fila!',
+      'clear-completed': 'Itens concluídos removidos da lista (arquivos mantidos no disco).',
+      'boost-active': 'Trackers e DHT reconsultados para os downloads ativos!'
+    };
+    const res = await batchDownloads(action);
+    if (!res || res.success === false) {
+      showToast(res?.error || 'Não foi possível executar a ação em lote.');
+      return;
+    }
+    showToast(labels[action] || 'Ação concluída!');
+    refreshDownloadsInfo();
+  }, [refreshDownloadsInfo, showToast]);
+
   const findMatchingLocalMovie = useCallback((target) => {
     if (!target || !localMovies || localMovies.length === 0) return null;
     const tPath = String(target.filePath || target.videoPath || '').toLowerCase().trim();
@@ -1626,7 +1792,7 @@ export function App() {
       target = heroMovie;
     } else if (zone === 'rows') {
       if (activeTab === 'downloads') {
-        target = downloads[rowIndex];
+        target = visibleDownloads[rowIndex];
       } else if (activeTab === 'favorites') {
         target = favoritesGridRows[rowIndex]?.movies?.[colIndex];
       } else if (activeTab === 'local') {
@@ -1826,13 +1992,14 @@ export function App() {
         }
 
         if (activeTab === 'downloads') {
-          const dl = downloads[rowIndex];
+          const dl = visibleDownloads[rowIndex];
           if (dl) {
             const isDone = dl.status === 'completed' || (dl.progress && dl.progress >= 100);
-            const isPaused = Boolean(dl.isPaused || dl.status === 'paused' || dl.stage === 'paused');
+            const isPausedForStream = Boolean(!isDone && (dl.isPausedForStream || dl.stage === 'stream_paused'));
+            const isPaused = Boolean(!isDone && !isPausedForStream && (dl.isPaused || dl.status === 'paused' || dl.stage === 'paused'));
             const isError = dl.status === 'error' || dl.stage === 'error' || Boolean(dl.errorMessage);
-            const isQueued = Boolean(!isDone && !isPaused && !isError && (dl.isQueued || dl.status === 'queued' || dl.stage === 'queued'));
-            const canBoost = !isDone && !isPaused && !isError && !isQueued && ((dl.numPeers || 0) < 3 || dl.stage === 'searching_peers' || dl.stage === 'connecting');
+            const isQueued = Boolean(!isDone && !isPaused && !isPausedForStream && !isError && (dl.isQueued || dl.status === 'queued' || dl.stage === 'queued'));
+            const canBoost = !isDone && !isPaused && !isPausedForStream && !isError && !isQueued && ((dl.numPeers || 0) < 3 || dl.stage === 'searching_peers' || dl.stage === 'connecting');
             const targetPath = String(dl.destinationPath || dl.savePath || '').toLowerCase();
             const isDriveDl = dl.destination === 'drive' || targetPath.startsWith('g:\\') || targetPath.startsWith('g:/') || targetPath.includes('meu drive');
             if (isPlayKey) {
@@ -1846,7 +2013,7 @@ export function App() {
             } else if (!isDone && colIndex === 1) {
               if (isDriveDl && isError) {
                 handleSwitchDownloadDestination(dl, 'local');
-              } else if (isPaused) {
+              } else if (isPaused || isPausedForStream) {
                 handleResumeDownload(dl);
               } else {
                 handlePauseDownload(dl);
@@ -2212,7 +2379,20 @@ export function App() {
               transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
             >
               <FavoritesView
-                favorites={favorites}
+                favorites={filteredFavorites}
+                totalFavoritesCount={favorites.length}
+                filterType={favoritesFilterType}
+                onChangeFilterType={(ft) => {
+                  setFavoritesFilterType(ft);
+                  nav.setRowIndex(0);
+                  nav.setColIndex(0);
+                }}
+                sortBy={favoritesSortBy}
+                onChangeSort={(sb) => {
+                  setFavoritesSortBy(sb);
+                  nav.setRowIndex(0);
+                  nav.setColIndex(0);
+                }}
                 gridRows={favoritesGridRows}
                 activeZone={nav.activeZone}
                 rowIndex={nav.rowIndex}
@@ -2245,6 +2425,24 @@ export function App() {
                     refreshDriveLibrary();
                   }
                 }}
+                typeFilter={localTypeFilter}
+                onChangeTypeFilter={(tf) => {
+                  setLocalTypeFilter(tf);
+                  nav.setRowIndex(0);
+                  nav.setColIndex(0);
+                }}
+                sortBy={localSortBy}
+                onChangeSort={(sb) => {
+                  setLocalSortBy(sb);
+                  nav.setRowIndex(0);
+                  nav.setColIndex(0);
+                }}
+                searchQuery={localSearchQuery}
+                onSearchChange={(q) => {
+                  setLocalSearchQuery(q);
+                  nav.setRowIndex(0);
+                  nav.setColIndex(0);
+                }}
                 gridRows={localGridRows}
                 activeZone={nav.activeZone}
                 localFilterIndex={nav.localFilterIndex}
@@ -2268,7 +2466,28 @@ export function App() {
               transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
             >
               <DownloadsView
-                downloads={downloads}
+                downloads={visibleDownloads}
+                allDownloadsCount={downloads.length}
+                downloadCounts={downloadCounts}
+                filterId={downloadFilterId}
+                onChangeFilter={(fid) => {
+                  setDownloadFilterId(fid);
+                  nav.setRowIndex(0);
+                  nav.setColIndex(0);
+                }}
+                sortBy={downloadSortBy}
+                onChangeSort={(sb) => {
+                  setDownloadSortBy(sb);
+                  nav.setRowIndex(0);
+                  nav.setColIndex(0);
+                }}
+                searchQuery={downloadSearchQuery}
+                onSearchChange={(q) => {
+                  setDownloadSearchQuery(q);
+                  nav.setRowIndex(0);
+                  nav.setColIndex(0);
+                }}
+                onBatchAction={handleBatchDownloads}
                 storage={downloadsStorage}
                 stats={downloadsStats}
                 activeZone={nav.activeZone}

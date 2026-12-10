@@ -14,7 +14,7 @@ import { askAiMovieRecommendations } from './aiSearch.js';
 import { getLocalLibrary, streamLocalVideo, deleteLocalFile, renameLocalFile, invalidateLocalCache, removeFileFromLocalCache, getMediaInfo, getCachedLocalMovies } from './localScanner.js';
 import { getOrganizedDownloadPath, groupMediaLibrary } from './organizer.js';
 import { fetchPtBrMetadata, searchPtBrMovie } from './tmdbHelper.js';
-import { analyzeLibrary, executeOrganization } from './libraryOrganizer.js';
+import { analyzeLibrary, executeOrganization, isJunkFile } from './libraryOrganizer.js';
 import {
     discoverTvDevices,
     getCachedTvDevice,
@@ -85,15 +85,52 @@ try {
     }
 } catch (_) {}
 
+let MAX_CONCURRENT_DOWNLOADS = Math.max(
+    1,
+    Math.min(6, parseInt(process.env.CINELAR_MAX_CONCURRENT_DOWNLOADS || '3', 10) || 3)
+);
+let pauseDownloadsDuringStream = true;
+let autoCleanOnComplete = true;
+
 try {
     if (fs.existsSync(CONFIG_FILE)) {
         const cfg = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
         if (cfg.savePath) {
             SAVE_PATH = path.normalize(cfg.savePath);
         }
+        if (typeof cfg.maxConcurrentDownloads === 'number' && !process.env.CINELAR_MAX_CONCURRENT_DOWNLOADS) {
+            MAX_CONCURRENT_DOWNLOADS = Math.max(1, Math.min(6, Math.round(cfg.maxConcurrentDownloads)));
+        }
+        if (typeof cfg.pauseDownloadsDuringStream === 'boolean') {
+            pauseDownloadsDuringStream = cfg.pauseDownloadsDuringStream;
+        }
+        if (typeof cfg.autoCleanOnComplete === 'boolean') {
+            autoCleanOnComplete = cfg.autoCleanOnComplete;
+        }
     }
 } catch (e) {
     console.warn('[TorrentService] Could not load config.json:', e.message);
+}
+
+function saveServerConfig() {
+    try {
+        const cfg = {
+            savePath: SAVE_PATH,
+            maxConcurrentDownloads: MAX_CONCURRENT_DOWNLOADS,
+            pauseDownloadsDuringStream,
+            autoCleanOnComplete
+        };
+        const tmpCfg = `${CONFIG_FILE}.tmp`;
+        fs.writeFileSync(tmpCfg, JSON.stringify(cfg, null, 2), 'utf8');
+        try {
+            fs.renameSync(tmpCfg, CONFIG_FILE);
+        } catch (_) {
+            fs.writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2), 'utf8');
+            try { fs.unlinkSync(tmpCfg); } catch (_) {}
+        }
+    } catch (e) {
+        console.warn('[TorrentService] Could not save config.json:', e.message);
+    }
 }
 
 export function resolveGoogleDrivePath() {
@@ -368,10 +405,6 @@ const client = new WebTorrent({
     natUpnp: true,
     natPmp: true
 });
-const MAX_CONCURRENT_DOWNLOADS = Math.max(
-    1,
-    Math.min(8, parseInt(process.env.CINELAR_MAX_CONCURRENT_DOWNLOADS || '3', 10) || 3)
-);
 client.on('error', (err) => {
     console.error('[WebTorrent] Global error:', err.message);
 });
@@ -476,6 +509,131 @@ const streamIdleTimers = new Map(); // infoHash -> timeoutId
 const streamMediaDurations = new Map(); // infoHash -> duration in seconds
 const activeCastSessions = new Map(); // deviceId -> session
 const tvWebReceivers = new Map(); // clientId -> { id, name, userAgent, lastSeenAt, commands, status }
+const streamPausedHashes = new Set(); // downloads permanentes pausados temporariamente pelo Modo Cinema
+let resumeStreamPausedTimer = null;
+
+function pauseBackgroundDownloadsForStream(activeHash) {
+    if (!pauseDownloadsDuringStream) return 0;
+    if (resumeStreamPausedTimer) {
+        clearTimeout(resumeStreamPausedTimer);
+        resumeStreamPausedTimer = null;
+    }
+    const cleanActive = String(activeHash || '').trim().toLowerCase();
+    let pausedCount = 0;
+    for (const item of downloadsRegistry.values()) {
+        if (!item || item.quality === 'Streaming') continue;
+        if (item.id === cleanActive) continue;
+        if (item.status !== 'downloading' || item.isPaused) continue;
+        if (activeStreamClients.has(item.id) || isHashActivelyCast(item.id)) continue;
+        const t = getActiveTorrent(item.id);
+        if (!t || t.destroyed || t.done || t.paused) continue;
+        try {
+            t.pause();
+            streamPausedHashes.add(item.id);
+            pausedCount++;
+        } catch (_) {}
+    }
+    if (pausedCount > 0) {
+        console.log(`[Modo Cinema] ${pausedCount} download(s) em segundo plano pausado(s) para priorizar streaming.`);
+    }
+    return pausedCount;
+}
+
+function resumeStreamPausedDownloads() {
+    if (resumeStreamPausedTimer) {
+        clearTimeout(resumeStreamPausedTimer);
+        resumeStreamPausedTimer = null;
+    }
+    if (activeStreamClients.size > 0 || streamPausedHashes.size === 0) return 0;
+    let resumedCount = 0;
+    for (const hash of Array.from(streamPausedHashes)) {
+        streamPausedHashes.delete(hash);
+        const item = downloadsRegistry.get(hash);
+        if (!item || item.isPaused || item.status !== 'downloading') continue;
+        const t = getActiveTorrent(hash);
+        if (t && !t.destroyed && !t.done && t.paused) {
+            try {
+                t.resume();
+                resumedCount++;
+            } catch (_) {}
+        }
+    }
+    if (resumedCount > 0) {
+        console.log(`[Modo Cinema] ${resumedCount} download(s) retomado(s) automaticamente após encerrar streaming.`);
+    }
+    return resumedCount;
+}
+
+function scheduleResumeStreamPausedDownloads() {
+    if (activeStreamClients.size > 0 || streamPausedHashes.size === 0) return;
+    if (resumeStreamPausedTimer) clearTimeout(resumeStreamPausedTimer);
+    resumeStreamPausedTimer = setTimeout(() => {
+        resumeStreamPausedTimer = null;
+        resumeStreamPausedDownloads();
+    }, 6000);
+    if (typeof resumeStreamPausedTimer.unref === 'function') {
+        resumeStreamPausedTimer.unref();
+    }
+}
+
+function cleanCompletedDownloadDirectory(item, torrent) {
+    if (!autoCleanOnComplete || !item?.savePath) return 0;
+    const baseDir = path.resolve(item.savePath);
+    const normSave = path.resolve(SAVE_PATH).toLowerCase();
+    const normDrive = PLATFORM_DOWNLOAD_PATH ? path.resolve(PLATFORM_DOWNLOAD_PATH).toLowerCase() : '';
+    const normTarget = baseDir.toLowerCase();
+    if (normTarget === normSave || normTarget === normDrive || !isAllowedMediaPath(baseDir) || isInsideStreamCache(baseDir)) {
+        return 0;
+    }
+    if (!fs.existsSync(baseDir)) return 0;
+
+    const bestVideo = torrent?.files ? selectBestVideoFile(torrent.files) : null;
+    const mainVideoBase = bestVideo?.name ? path.basename(bestVideo.name).toLowerCase() : '';
+    let removed = 0;
+
+    const sweepDir = (dir, depth = 0) => {
+        if (depth > 2) return;
+        let entries = [];
+        try {
+            entries = fs.readdirSync(dir, { withFileTypes: true });
+        } catch (_) {
+            return;
+        }
+        for (const entry of entries) {
+            const fullPath = path.join(dir, entry.name);
+            if (entry.isDirectory()) {
+                if (entry.name === STREAM_CACHE_FOLDER_NAME) continue;
+                sweepDir(fullPath, depth + 1);
+                try {
+                    if (fs.readdirSync(fullPath).length === 0) {
+                        fs.rmdirSync(fullPath);
+                    }
+                } catch (_) {}
+            } else if (entry.isFile()) {
+                const lower = entry.name.toLowerCase();
+                if (lower === mainVideoBase) continue;
+                let isSmallSample = false;
+                if (/\b(sample|trailer)\b/i.test(lower) && /\.(mp4|mkv|avi|webm|ts)$/i.test(lower)) {
+                    try {
+                        isSmallSample = fs.statSync(fullPath).size < 160 * 1024 * 1024;
+                    } catch (_) {}
+                }
+                if (isJunkFile(entry.name) || isSmallSample) {
+                    try {
+                        fs.unlinkSync(fullPath);
+                        removed++;
+                    } catch (_) {}
+                }
+            }
+        }
+    };
+
+    sweepDir(baseDir, 0);
+    if (removed > 0) {
+        console.log(`[AutoClean] Removidos ${removed} arquivo(s) extras/propaganda após conclusão de "${item.title}".`);
+    }
+    return removed;
+}
 
 function isHashActivelyCast(infoHash) {
     if (!infoHash) return false;
@@ -547,6 +705,7 @@ function stopStreamingTorrent(infoHash) {
         streamIdleTimers.delete(infoHash);
     }
     activeStreamClients.delete(infoHash);
+    scheduleResumeStreamPausedDownloads();
 
     const meta = downloadsRegistry.get(infoHash);
     // Se o usuario solicitou download permanente (/api/downloads/start) ou a TV está transmitindo, mantém o torrent
@@ -1035,6 +1194,7 @@ function attachPermanentTorrentHandlers(torrent, infoHash, options = {}) {
 
     torrent.on('done', () => {
         console.log(`[TorrentService] Download COMPLETED: "${torrent.name}"!`);
+        streamPausedHashes.delete(infoHash);
         const item = downloadsRegistry.get(infoHash);
         if (item && item.quality !== 'Streaming') {
             item.status = 'completed';
@@ -1045,6 +1205,7 @@ function attachPermanentTorrentHandlers(torrent, infoHash, options = {}) {
             item.downloadedBytes = torrent.length || item.downloadedBytes || 0;
             item.totalBytes = torrent.length || item.totalBytes || 0;
             item.completedAt = new Date().toISOString();
+            cleanCompletedDownloadDirectory(item, torrent);
             persistDownloads();
         }
         scanLocalMovies(SAVE_PATH);
@@ -2043,8 +2204,62 @@ const server = http.createServer(async (req, res) => {
                 ffmpegAvailable: Boolean(RESOLVED_FFMPEG),
                 activeTorrents: client.torrents.length,
                 totalDownloads: downloadsRegistry.size,
+                downloadSettings: {
+                    maxConcurrentDownloads: MAX_CONCURRENT_DOWNLOADS,
+                    pauseDownloadsDuringStream,
+                    autoCleanOnComplete
+                },
                 qbittorrentInstalled: fs.existsSync('C:\\Program Files\\qBittorrent\\qbittorrent.exe')
             }));
+            return;
+        }
+
+        // Download engine & behavior settings
+        if (pathname === '/api/settings/downloads' && req.method === 'GET') {
+            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({
+                maxConcurrentDownloads: MAX_CONCURRENT_DOWNLOADS,
+                pauseDownloadsDuringStream,
+                autoCleanOnComplete,
+                savePath: SAVE_PATH
+            }));
+            return;
+        }
+
+        if (pathname === '/api/settings/downloads' && req.method === 'POST') {
+            readJsonBody(req, res).then(body => {
+                if (body === BODY_READ_FAILED) return;
+                try {
+                    const data = body || {};
+                    if (data.maxConcurrentDownloads !== undefined) {
+                        const n = parseInt(data.maxConcurrentDownloads, 10);
+                        if (!isNaN(n)) {
+                            MAX_CONCURRENT_DOWNLOADS = Math.max(1, Math.min(6, n));
+                        }
+                    }
+                    if (typeof data.pauseDownloadsDuringStream === 'boolean') {
+                        pauseDownloadsDuringStream = data.pauseDownloadsDuringStream;
+                        if (!pauseDownloadsDuringStream) {
+                            resumeStreamPausedDownloads();
+                        }
+                    }
+                    if (typeof data.autoCleanOnComplete === 'boolean') {
+                        autoCleanOnComplete = data.autoCleanOnComplete;
+                    }
+                    saveServerConfig();
+                    setImmediate(processDownloadQueue);
+                    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                    res.end(JSON.stringify({
+                        success: true,
+                        maxConcurrentDownloads: MAX_CONCURRENT_DOWNLOADS,
+                        pauseDownloadsDuringStream,
+                        autoCleanOnComplete
+                    }));
+                } catch (err) {
+                    res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+                    res.end(JSON.stringify({ error: err.message }));
+                }
+            });
             return;
         }
 
@@ -2072,7 +2287,7 @@ const server = http.createServer(async (req, res) => {
                     }
                     SAVE_PATH = newPath;
                     PLATFORM_DOWNLOAD_PATH = resolveGoogleDrivePath();
-                    fs.writeFileSync(CONFIG_FILE, JSON.stringify({ savePath: SAVE_PATH }, null, 2), 'utf8');
+                    saveServerConfig();
                     try {
                         invalidateLocalCache();
                         invalidateLocalSetsCache();
@@ -3843,7 +4058,8 @@ const server = http.createServer(async (req, res) => {
                 }
 
                 const isDone = Boolean(torrent?.done || meta.status === 'completed' || (meta.progress && meta.progress >= 100));
-                const isPaused = Boolean(!isDone && (torrent?.paused || meta.isPaused || meta.status === 'paused'));
+                const isPausedForStream = Boolean(!isDone && streamPausedHashes.has(meta.id));
+                const isPaused = Boolean(!isDone && !isPausedForStream && (torrent?.paused || meta.isPaused || meta.status === 'paused'));
                 const hasError = Boolean(meta.status === 'error' || meta.errorMessage || meta.error);
                 const isQueued = Boolean(!isDone && !isPaused && !hasError && meta.status === 'queued' && !torrent);
                 const queuePos = isQueued ? Math.max(1, queuedOrder.indexOf(meta.id) + 1) : null;
@@ -3860,6 +4076,10 @@ const server = http.createServer(async (req, res) => {
                     stage = 'completed';
                     stageLabel = 'Concluído';
                     stageMessage = 'Download concluído e gravado no disco.';
+                } else if (isPausedForStream) {
+                    stage = 'stream_paused';
+                    stageLabel = 'Modo Cinema';
+                    stageMessage = 'Pausado automaticamente para priorizar o streaming em execução.';
                 } else if (isPaused) {
                     stage = 'paused';
                     stageLabel = 'Pausado';
@@ -3888,12 +4108,14 @@ const server = http.createServer(async (req, res) => {
                 }
 
                 const progressVal = isDone ? 100 : (torrent ? parseFloat((torrent.progress * 100).toFixed(1)) : (meta.progress || 0));
-                const dlSpeed = (isDone || isPaused || isQueued || !torrent) ? '0 B/s' : formatBytes(torrent.downloadSpeed) + '/s';
-                const ulSpeed = (isDone || isPaused || isQueued || !torrent) ? '0 B/s' : formatBytes(torrent.uploadSpeed) + '/s';
+                const dlSpeedBytes = (isDone || isPaused || isPausedForStream || isQueued || !torrent) ? 0 : (torrent.downloadSpeed || 0);
+                const ulSpeedBytes = (isDone || isPaused || isPausedForStream || isQueued || !torrent) ? 0 : (torrent.uploadSpeed || 0);
+                const dlSpeed = formatBytes(dlSpeedBytes) + '/s';
+                const ulSpeed = formatBytes(ulSpeedBytes) + '/s';
                 const dlBytes = torrent ? torrent.downloaded : (meta.downloadedBytes || 0);
                 const totBytes = torrent ? torrent.length : (meta.totalBytes || 0);
-                const peers = (isPaused || isQueued || !torrent) ? 0 : torrent.numPeers;
-                const timeRem = isDone ? 'Concluído' : (isPaused ? 'Pausado' : (isQueued ? `Fila #${queuePos}` : (torrent ? formatTime(torrent.timeRemaining) : 'Calculando...')));
+                const peers = (isPaused || isPausedForStream || isQueued || !torrent) ? 0 : torrent.numPeers;
+                const timeRem = isDone ? 'Concluído' : (isPausedForStream ? 'Modo Cinema' : (isPaused ? 'Pausado' : (isQueued ? `Fila #${queuePos}` : (torrent ? formatTime(torrent.timeRemaining) : 'Calculando...'))));
                 const canPlay = Boolean(isDone || torrent?.ready || dlBytes > 1024 * 1024 || progressVal > 0.05 || (isQueued && meta.magnet));
 
                 const targetCheckPath = String(meta.destinationPath || meta.savePath || '').toLowerCase();
@@ -3914,6 +4136,8 @@ const server = http.createServer(async (req, res) => {
                     progress: progressVal,
                     downloadSpeed: dlSpeed,
                     uploadSpeed: ulSpeed,
+                    downloadSpeedBytes: dlSpeedBytes,
+                    uploadSpeedBytes: ulSpeedBytes,
                     downloaded: torrent ? formatBytes(torrent.downloaded) : (meta.downloaded || (isDone ? 'Concluído' : '0 B')),
                     total: torrent ? formatBytes(torrent.length) : (meta.total || ''),
                     totalBytes: totBytes,
@@ -3923,6 +4147,7 @@ const server = http.createServer(async (req, res) => {
                     timeRemaining: timeRem,
                     status: hasError ? 'error' : (isDone ? 'completed' : (isPaused ? 'paused' : (isQueued ? 'queued' : 'downloading'))),
                     isPaused: isPaused,
+                    isPausedForStream: isPausedForStream,
                     isQueued: isQueued,
                     stage: stage,
                     stageLabel: stageLabel,
@@ -3934,12 +4159,13 @@ const server = http.createServer(async (req, res) => {
                     destination: isDriveTarget ? 'drive' : 'local',
                     destinationPath: meta.destinationPath || (isDriveTarget ? `Google Drive\\${meta.title}` : `Filmes\\${meta.title}`),
                     savePath: meta.savePath || (isDriveTarget ? PLATFORM_DOWNLOAD_PATH : SAVE_PATH),
-                    saveLocation: isDriveTarget ? 'Google Drive (G:\\Meu Drive\\cinelar)' : 'Pasta Local (D:\\Filmes)',
+                    saveLocation: isDriveTarget ? 'Google Drive (G:\\Meu Drive\\cinelar)' : `Pasta Local (${SAVE_PATH})`,
                     category: meta.category || 'movie',
                     groupName: meta.groupName || null,
                     season: meta.season || null,
                     episode: meta.episode || null,
                     isSeries: Boolean(meta.isSeries),
+                    completedAt: meta.completedAt || null,
                     createdAt: meta.createdAt
                 };
             });
@@ -3977,9 +4203,15 @@ const server = http.createServer(async (req, res) => {
             let queuedCount = 0;
             let completedCount = 0;
             let pausedCount = 0;
+            let pausedForStreamCount = 0;
+            let errorCount = 0;
 
             list.forEach(item => {
-                if (item.status === 'queued') {
+                if (item.status === 'error') {
+                    errorCount++;
+                } else if (item.isPausedForStream) {
+                    pausedForStreamCount++;
+                } else if (item.status === 'queued') {
                     queuedCount++;
                 } else if ((item.status === 'downloading' || item.stage === 'searching_peers' || item.stage === 'connecting' || item.stage === 'downloading') && !item.isPaused) {
                     activeCount++;
@@ -4022,10 +4254,17 @@ const server = http.createServer(async (req, res) => {
                     queuedCount,
                     completedCount,
                     pausedCount,
+                    pausedForStreamCount,
+                    errorCount,
                     maxConcurrent: MAX_CONCURRENT_DOWNLOADS,
                     totalDownloads: list.length,
                     totalDownloadSpeed: formatBytes(totalDownloadSpeedBytes) + '/s',
-                    totalUploadSpeed: formatBytes(totalUploadSpeedBytes) + '/s'
+                    totalUploadSpeed: formatBytes(totalUploadSpeedBytes) + '/s',
+                    downloadSettings: {
+                        maxConcurrentDownloads: MAX_CONCURRENT_DOWNLOADS,
+                        pauseDownloadsDuringStream,
+                        autoCleanOnComplete
+                    }
                 }
             }));
             return;
@@ -4117,11 +4356,13 @@ const server = http.createServer(async (req, res) => {
                     streamIdleTimers.delete(infoHash);
                 }
                 activeStreamClients.set(infoHash, (activeStreamClients.get(infoHash) || 0) + 1);
+                pauseBackgroundDownloadsForStream(infoHash);
 
                 const handleStreamDisconnect = () => {
                     const count = (activeStreamClients.get(infoHash) || 1) - 1;
                     if (count <= 0) {
                         activeStreamClients.delete(infoHash);
+                        scheduleResumeStreamPausedDownloads();
                         const meta = downloadsRegistry.get(infoHash);
                         if (!meta || meta.quality === 'Streaming') {
                             if (!streamIdleTimers.has(infoHash)) {
@@ -4665,9 +4906,99 @@ const server = http.createServer(async (req, res) => {
             return;
         }
 
+        // Batch actions on downloads (pause-all, resume-all, clear-completed, retry-failed, boost-active)
+        if (pathname === '/api/downloads/batch' && req.method === 'POST') {
+            readJsonBody(req, res).then(body => {
+                if (body === BODY_READ_FAILED) return;
+                try {
+                    const action = String(body?.action || '').trim().toLowerCase();
+                    let affected = 0;
+
+                    if (action === 'pause-all') {
+                        for (const item of downloadsRegistry.values()) {
+                            if (!item || item.quality === 'Streaming') continue;
+                            if (item.status === 'completed' || item.status === 'error') continue;
+                            streamPausedHashes.delete(item.id);
+                            const t = getActiveTorrent(item.id);
+                            if (t && !t.done && !t.paused) {
+                                try { t.pause(); } catch (_) {}
+                            }
+                            if (!item.isPaused || item.status !== 'paused') {
+                                item.status = 'paused';
+                                item.isPaused = true;
+                                affected++;
+                            }
+                        }
+                        persistDownloads();
+                    } else if (action === 'resume-all') {
+                        for (const item of downloadsRegistry.values()) {
+                            if (!item || item.quality === 'Streaming') continue;
+                            if (item.status === 'completed') continue;
+                            if (item.isPaused || item.status === 'paused' || item.status === 'error') {
+                                streamPausedHashes.delete(item.id);
+                                item.isPaused = false;
+                                item.errorMessage = null;
+                                item.error = null;
+                                item.status = 'queued';
+                                affected++;
+                            }
+                        }
+                        processDownloadQueue();
+                        persistDownloads();
+                    } else if (action === 'retry-failed') {
+                        for (const item of downloadsRegistry.values()) {
+                            if (!item || item.quality === 'Streaming') continue;
+                            if (item.status === 'error' || item.errorMessage) {
+                                item.isPaused = false;
+                                item.errorMessage = null;
+                                item.error = null;
+                                item.status = 'queued';
+                                affected++;
+                            }
+                        }
+                        processDownloadQueue();
+                        persistDownloads();
+                    } else if (action === 'clear-completed') {
+                        for (const [key, item] of Array.from(downloadsRegistry.entries())) {
+                            if (!item || item.quality === 'Streaming') continue;
+                            const t = getActiveTorrent(key);
+                            if (item.status === 'completed' || t?.done || (item.progress && item.progress >= 100)) {
+                                if (t) {
+                                    try { t.destroy({ destroyStore: false }); } catch (_) {}
+                                }
+                                downloadsRegistry.delete(key);
+                                affected++;
+                            }
+                        }
+                        persistDownloads();
+                    } else if (action === 'boost-active') {
+                        for (const item of downloadsRegistry.values()) {
+                            if (!item || item.quality === 'Streaming' || item.status !== 'downloading' || item.isPaused) continue;
+                            const t = getActiveTorrent(item.id);
+                            if (t && !t.destroyed && !t.done) {
+                                if (reannounceTorrent(t)) affected++;
+                            }
+                        }
+                    } else {
+                        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+                        res.end(JSON.stringify({ success: false, error: 'Ação em lote inválida' }));
+                        return;
+                    }
+
+                    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+                    res.end(JSON.stringify({ success: true, action, affected }));
+                } catch (err) {
+                    res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+                    res.end(JSON.stringify({ success: false, error: err.message }));
+                }
+            });
+            return;
+        }
+
         // Pause download
         if (pathname.startsWith('/api/downloads/') && pathname.endsWith('/pause') && req.method === 'POST') {
             const id = pathname.replace('/api/downloads/', '').replace('/pause', '').trim().toLowerCase();
+            streamPausedHashes.delete(id);
             const torrent = getActiveTorrent(id);
             if (torrent) {
                 try {
@@ -4691,6 +5022,7 @@ const server = http.createServer(async (req, res) => {
         // Prioritize queued download to start immediately
         if (pathname.startsWith('/api/downloads/') && pathname.endsWith('/prioritize') && req.method === 'POST') {
             const id = pathname.replace('/api/downloads/', '').replace('/prioritize', '').trim().toLowerCase();
+            streamPausedHashes.delete(id);
             const meta = downloadsRegistry.get(id);
             if (!meta) {
                 res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -4712,6 +5044,7 @@ const server = http.createServer(async (req, res) => {
         // Force tracker & DHT re-announce boost on active download
         if (pathname.startsWith('/api/downloads/') && pathname.endsWith('/boost') && req.method === 'POST') {
             const id = pathname.replace('/api/downloads/', '').replace('/boost', '').trim().toLowerCase();
+            streamPausedHashes.delete(id);
             const meta = downloadsRegistry.get(id);
             let torrent = getActiveTorrent(id);
             if (!torrent && meta && meta.magnet) {
@@ -4808,6 +5141,7 @@ const server = http.createServer(async (req, res) => {
         // Resume download
         if (pathname.startsWith('/api/downloads/') && pathname.endsWith('/resume') && req.method === 'POST') {
             const id = pathname.replace('/api/downloads/', '').replace('/resume', '').trim().toLowerCase();
+            streamPausedHashes.delete(id);
             let torrent = getActiveTorrent(id);
             const meta = downloadsRegistry.get(id);
 
@@ -4834,7 +5168,7 @@ const server = http.createServer(async (req, res) => {
                     meta.destination = 'local';
                     meta.destinationPath = org.displayPath;
                     meta.savePath = org.targetPath;
-                    meta.saveLocation = 'Pasta Local (D:\\Filmes)';
+                    meta.saveLocation = `Pasta Local (${SAVE_PATH})`;
                 }
             }
 
@@ -4877,6 +5211,7 @@ const server = http.createServer(async (req, res) => {
                 }
             }
             const torrent = getActiveTorrent(targetKey);
+            streamPausedHashes.delete(targetKey);
             const deleteFiles = urlObj.searchParams.get('deleteFiles') !== 'false';
 
             // Verifica também se corresponde a um filme local escaneado em D:\Filmes ou G:\Meu Drive (ex: quando chamado via imdbId tt...)
