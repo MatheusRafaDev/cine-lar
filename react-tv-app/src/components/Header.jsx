@@ -2,17 +2,17 @@ import React, { memo } from 'react';
 import { motion } from 'framer-motion';
 
 export const ONLINE_NAV_ITEMS = [
-  { id: 'home', label: 'Início', icon: 'home', iconOnly: true },
-  { id: 'local', label: 'Local / Drive' },
+  { id: 'home', label: 'Início', icon: 'home' },
+  { id: 'local', label: 'Biblioteca', icon: 'video_library' },
   { id: 'downloads', label: 'Downloads' },
-  { id: 'favorites', label: 'Favoritos', icon: 'bookmark', iconOnly: true },
-  { id: 'search', label: 'Buscar', icon: 'search', iconOnly: true },
-  { id: 'settings', label: 'Configurações', icon: 'settings', iconOnly: true, subtle: true }
+  { id: 'favorites', label: 'Minha Lista', icon: 'bookmark' },
+  { id: 'search', label: 'Buscar', icon: 'search' },
+  { id: 'settings', label: 'Ajustes', icon: 'settings' }
 ];
 
 export const OFFLINE_NAV_ITEMS = [
-  { id: 'local', label: 'Google Drive' },
-  { id: 'settings', label: 'Configurações', icon: 'settings', iconOnly: true, subtle: true }
+  { id: 'local', label: 'Biblioteca', icon: 'video_library' },
+  { id: 'settings', label: 'Ajustes', icon: 'settings' }
 ];
 
 export const NAV_ITEMS = ONLINE_NAV_ITEMS;
@@ -29,7 +29,6 @@ function HeaderComponent({
   const currentNavItems = navItems || (serverStatus === 'offline' ? OFFLINE_NAV_ITEMS : ONLINE_NAV_ITEMS);
   const indexedItems = currentNavItems.map((item, idx) => ({ ...item, idx }));
   const mainNavItems = indexedItems.filter(item => !item.subtle);
-  const subtleNavItems = indexedItems.filter(item => item.subtle);
 
   const [clockTime, setClockTime] = React.useState(() => {
     const d = new Date();
@@ -45,10 +44,10 @@ function HeaderComponent({
   }, []);
 
   const statusLabel = serverStatus === 'online'
-    ? 'PC Ligado: Acesso via Drive + Torrent Streaming + Pasta Local'
+    ? 'Servidor conectado'
     : serverStatus === 'offline'
-    ? 'PC Desligado: Acesso direto via Google Drive (Nuvem)'
-    : 'Verificando conexão com o servidor local...';
+    ? 'Usando sua biblioteca no Drive'
+    : 'Conectando ao servidor';
 
   const handleLogoClick = () => {
     if (serverStatus === 'offline') {
@@ -107,25 +106,9 @@ function HeaderComponent({
           ) : (
             <span className="tv-server-status-dot" />
           )}
-          <span>{serverStatus === 'online' ? 'PC Ligado' : serverStatus === 'offline' ? 'Modo Drive' : 'Conectando'}</span>
+          <span>{serverStatus === 'online' ? 'Online' : serverStatus === 'offline' ? 'Drive' : 'Conectando'}</span>
         </div>
         <span className="tv-header-clock">{clockTime}</span>
-        {subtleNavItems.map((item) => {
-          const isFocused = isZoneFocused && focusedIndex === item.idx;
-          const isActive = activeTab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              className={`tv-nav-btn tv-nav-settings-subtle ${isActive ? 'active' : ''} ${isFocused ? 'focused' : ''}`}
-              onClick={() => onSelectTab(item.id)}
-              title={item.label}
-              aria-label={item.label}
-            >
-              <span className="material-icons tv-nav-btn-icon" aria-hidden="true">{item.icon || 'settings'}</span>
-            </button>
-          );
-        })}
       </div>
     </header>
   );
