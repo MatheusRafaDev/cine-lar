@@ -1956,7 +1956,11 @@ export function App() {
       }
 
       if (zone === 'hero') {
-        handlePlayMovieDirect(heroMovie);
+        if (heroIndex === 1 && !isPlayKey) {
+          setSelectedMovie(heroMovie);
+        } else {
+          handlePlayMovieDirect(heroMovie);
+        }
         return;
       }
 

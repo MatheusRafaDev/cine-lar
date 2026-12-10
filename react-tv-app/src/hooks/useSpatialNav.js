@@ -1022,8 +1022,11 @@ export function useSpatialNav({
           return next;
         });
       } else if (s.activeZone === 'hero') {
-        setHeroIndex(0);
-        stateRef.current.heroIndex = 0;
+        setHeroIndex(i => {
+          const next = Math.min(1, i + 1);
+          stateRef.current.heroIndex = next;
+          return next;
+        });
       } else if (s.activeZone === 'rows') {
         const curColCount = s.getColCount ? s.getColCount(s.rowIndex) : 30;
         setColIndex(c => {
