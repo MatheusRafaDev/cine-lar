@@ -16,7 +16,10 @@ function CarouselRowComponent({
   const rowRef = useRef(null);
   const trackRef = useRef(null);
   const seeMoreCardRef = useRef(null);
-  const isSeeMoreFocused = isRowFocused && hasSeeMore && focusedColIndex === movies.length;
+  // "Ver Mais" só aparece depois de uma fileira realmente completa.
+  // Isso evita colocar um atalho logo após 8 ou 12 títulos.
+  const canSeeMore = hasSeeMore && movies.length >= 25;
+  const isSeeMoreFocused = isRowFocused && canSeeMore && focusedColIndex === movies.length;
 
   // Quando o card "Ver Mais" ganha foco, rola suavemente para exibi-lo no carrossel
   useEffect(() => {
@@ -104,7 +107,7 @@ function CarouselRowComponent({
           })}
 
           {/* Card Especial de "Ver Mais" ao chegar no final da seção */}
-          {hasSeeMore && movies.length > 0 && (
+          {canSeeMore && (
             <div
               key="see-more"
               ref={seeMoreCardRef}

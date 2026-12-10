@@ -273,13 +273,13 @@ export function App() {
       const [movieSections, seriesList] = await Promise.all([
         Promise.all(topMovieGenres.map(async genre => {
           try {
-            const movies = await getMovies({ genre: genre.id, limit: 12 });
+            const movies = await getMovies({ genre: genre.id, limit: 25 });
             return movies.length ? { id: genre.id, title: genre.name, movies } : null;
           } catch (_) {
             return null;
           }
         })),
-        getSeries({ limit: 12 }).catch(() => [])
+        getSeries({ limit: 25 }).catch(() => [])
       ]);
       const availableMovieSections = movieSections.filter(Boolean);
       setGenreSections(availableMovieSections);
@@ -338,7 +338,7 @@ export function App() {
       const allGenres = genres.filter(g => g.id !== 'all').slice(0, 10);
       const sections = (await Promise.all(allGenres.map(async genre => {
         try {
-          const movies = await getMovies({ genre: genre.id, limit: 12 });
+          const movies = await getMovies({ genre: genre.id, limit: 25 });
           return movies.length ? { id: genre.id, title: genre.name, movies } : null;
         } catch (_) { return null; }
       }))).filter(Boolean);
@@ -365,7 +365,7 @@ export function App() {
       const allGenres = genres.filter(g => g.id !== 'all').slice(0, 8);
       const sections = (await Promise.all(allGenres.map(async genre => {
         try {
-          const series = await getSeries({ genre: genre.id, limit: 12 });
+          const series = await getSeries({ genre: genre.id, limit: 25 });
           return series.length ? { id: `series-${genre.id}`, title: `Séries de ${genre.name}`, movies: series } : null;
         } catch (_) { return null; }
       }))).filter(Boolean);
@@ -526,7 +526,7 @@ export function App() {
       list.push({
         id: 'trending',
         title: 'Filmes em Alta',
-        movies: trendingMovies.slice(0, 18)
+        movies: trendingMovies.slice(0, 25)
       });
     }
 
@@ -542,7 +542,7 @@ export function App() {
       list.push({
         id: 'franchises-featured',
         title: 'Franquias Completas (Homem de Ferro, Vingadores & Mais)',
-        movies: franchisesList.slice(0, 18)
+        movies: franchisesList.slice(0, 25)
       });
     }
 
@@ -569,7 +569,7 @@ export function App() {
       list.push({
         id: 'local-quick',
         title: 'Disponíveis no Disco Local (D:\\Filmes)',
-        movies: pcMovies.slice(0, 18)
+        movies: pcMovies.slice(0, 25)
       });
     }
 
@@ -577,7 +577,7 @@ export function App() {
       list.push({
         id: 'drive-quick',
         title: 'Nuvem Google Drive (G:\\Meu Drive\\cinelar)',
-        movies: cloudMovies.slice(0, 18)
+        movies: cloudMovies.slice(0, 25)
       });
     }
 
@@ -1054,7 +1054,7 @@ export function App() {
         {
           id: 'franchises-featured',
           title: 'Franquias & Sagas Completas',
-          movies: franchisesList.slice(0, 18)
+          movies: franchisesList.slice(0, 25)
         },
         ...base
       ];
@@ -1104,7 +1104,7 @@ export function App() {
     const sections = [{
       id: 'franchises-popular',
       title: 'Sagas Mais Populares (Homem de Ferro, Vingadores & Clássicos)',
-      movies: filtered.slice(0, 12)
+      movies: filtered.slice(0, 25)
     }];
     categories.forEach(cat => {
       const items = filtered.filter(f => f.category === cat);
@@ -1236,7 +1236,7 @@ export function App() {
     }
     if (currentSections[rIdx] && currentSections[rIdx].movies) {
       const sec = currentSections[rIdx];
-      const hasSeeMore = sec.id !== 'continue-watching' && sec.movies.length > 0;
+      const hasSeeMore = sec.id !== 'continue-watching' && sec.movies.length >= 25;
       return hasSeeMore ? sec.movies.length + 1 : sec.movies.length;
     }
     return 1;
@@ -2053,7 +2053,7 @@ export function App() {
 
         const sec = currentSections[rowIndex];
         if (sec && sec.movies) {
-          const hasSeeMore = sec.id !== 'continue-watching' && sec.movies.length > 0;
+          const hasSeeMore = sec.id !== 'continue-watching' && sec.movies.length >= 25;
           if (hasSeeMore && colIndex === sec.movies.length) {
             handleOpenSeeMore(sec);
             return;
