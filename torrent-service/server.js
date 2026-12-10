@@ -162,8 +162,7 @@ function sendJsonResponse(req, res, statusCode, data, cacheControl = 'private, m
     const acceptEncoding = (req && req.headers && req.headers['accept-encoding']) || '';
     const headers = {
         'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': cacheControl,
-        'Access-Control-Allow-Origin': '*'
+        'Cache-Control': cacheControl
     };
 
     if (jsonStr.length > 1024 && /\bgzip\b/.test(acceptEncoding)) {
@@ -211,7 +210,14 @@ function isPathInsideBase(targetPath, basePath) {
 
 function isAllowedMediaPath(targetPath) {
     if (!targetPath) return false;
-    const resolved = path.resolve(targetPath);
+    let resolved = path.resolve(targetPath);
+    // path.resolve sozinho não impede que um link simbólico dentro da biblioteca
+    // aponte para fora dela. Para arquivos existentes, sempre compara o caminho real.
+    try {
+        if (fs.existsSync(resolved)) resolved = fs.realpathSync.native(resolved);
+    } catch (_) {
+        return false;
+    }
     if (SAVE_PATH && isPathInsideBase(resolved, SAVE_PATH)) return true;
     if (PLATFORM_DOWNLOAD_PATH && isPathInsideBase(resolved, PLATFORM_DOWNLOAD_PATH)) return true;
     return false;
@@ -1703,6 +1709,11 @@ async function markLocalMoviesInList(movieList) {
 const server = http.createServer(async (req, res) => {
     const originAllowed = applyCorsHeaders(req, res);
     if (handleCorsPreflight(req, res, originAllowed)) return;
+    if (!originAllowed) {
+        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'Origem não autorizada pelo CORS', code: 'CORS_ORIGIN_NOT_ALLOWED' }));
+        return;
+    }
 
     const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost:8085'}`);
     const pathname = urlObj.pathname;
@@ -3890,7 +3901,9 @@ const server = http.createServer(async (req, res) => {
                 if (body === BODY_READ_FAILED) return;
                 try {
                     const data = body;
-                    const filePath = data.path || urlObj.searchParams.get('path');
+                    // Exigir o caminho no corpo evita que operações destrutivas sejam
+                    // disparadas por uma URL reutilizável ou salva no histórico.
+                    const filePath = typeof data?.path === 'string' ? data.path : '';
                     if (!filePath) {
                         res.writeHead(400, { 'Content-Type': 'application/json' });
                         res.end(JSON.stringify({ error: 'Parâmetro path é obrigatório' }));

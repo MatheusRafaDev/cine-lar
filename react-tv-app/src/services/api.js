@@ -1393,8 +1393,10 @@ export function clearWatchProgress(movieOrId) {
 export async function deleteLocalFile(filePath) {
   if (!filePath) return { success: false, error: 'Caminho do arquivo não fornecido' };
   try {
-    return await request(`/api/local/file?path=${encodeURIComponent(filePath)}`, {
-      method: 'DELETE'
+    return await request('/api/local/file', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: filePath })
     });
   } catch (err) {
     return { success: false, error: err.message };

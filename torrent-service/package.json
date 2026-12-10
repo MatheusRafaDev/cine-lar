@@ -12,5 +12,8 @@
   },
   "dependencies": {
     "webtorrent": "^3.0.21"
+  },
+  "overrides": {
+    "cross-spawn": "^7.1.2"
   }
 }
