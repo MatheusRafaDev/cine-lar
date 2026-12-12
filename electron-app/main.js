@@ -8,7 +8,7 @@ const { resolveSyncRepoDir, hasPlayableLiveBuild, getRepoInfo, syncWithGit } = r
 
 const PORT = Number(process.env.PORT || 8085);
 const SERVER_LOCAL_URL = `http://127.0.0.1:${PORT}`;
-const APP_VERSION = app.getVersion() || '2.1.0';
+const APP_VERSION = app.getVersion() || '2.2.0';
 
 // Evita multiplas instancias simultaneas (comportamento estilo Discord)
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -205,12 +205,12 @@ function setupPeriodicGitSync() {
   }
   if (!desktopSettings.autoUpdateGit) return;
 
-  // Verifica novas atualizacoes no GitHub a cada 30 minutos em segundo plano
+  // Verifica novas atualizacoes no GitHub a cada 15 minutos em segundo plano
   gitPeriodicTimer = setInterval(() => {
     if (!isQuitting && desktopSettings.autoUpdateGit) {
       runGitSync({ duringBoot: false, interactive: false }).catch(() => {});
     }
-  }, 30 * 60 * 1000);
+  }, 15 * 60 * 1000);
 }
 
 function probeServerStatus(timeoutMs = 1200) {

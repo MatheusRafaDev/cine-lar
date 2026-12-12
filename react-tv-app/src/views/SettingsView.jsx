@@ -994,7 +994,7 @@ export function SettingsView({
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '14px', fontSize: '14px' }}>
                   <div>
                     <span style={{ color: 'var(--text-subtle)' }}>Aplicativo: </span>
-                    <strong style={{ color: '#FFFFFF' }}>Cine Lar v{appInfo?.version || '2.1.0'}</strong>
+                    <strong style={{ color: '#FFFFFF' }}>Cine Lar v{appInfo?.version || '2.2.0'}</strong>
                   </div>
                   <div>
                     <span style={{ color: 'var(--text-subtle)' }}>Desenvolvedor: </span>

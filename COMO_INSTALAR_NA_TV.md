@@ -33,6 +33,14 @@ O perfil padrão é `Matheus`. Para instalar e iniciar o pacote em uma TV com De
 
 Sem `-Deploy`, o script apenas gera o pacote. `-Launch` exige `-Deploy`.
 
+## Atualização automática
+
+- Ao abrir pelo navegador ou pelo pacote Tizen, a TV verifica a versão da interface servida pelo computador a cada minuto.
+- Quando uma atualização é encontrada, o Cinelar aguarda 3 segundos e recarrega a interface automaticamente.
+- Se houver um vídeo reproduzindo, a atualização é adiada até que a reprodução termine.
+- Para o pacote Tizen, a primeira abertura usa o endereço do computador e carrega diretamente a interface atual sem precisar reinstalar o WGT a cada atualização.
+- No aplicativo desktop, as atualizações do GitHub são verificadas a cada 15 minutos quando a opção automática está ativa.
+
 ## Controle remoto
 
 | Controle | Ação |

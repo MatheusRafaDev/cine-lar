@@ -46,6 +46,7 @@ import {
   isInWatchHistory,
   deleteLocalFile,
   getServerStatus,
+  getServerDetailedStatus,
   prefetchCatalogs,
   clearCatalogCache,
   pollTvWebReceiver
@@ -132,6 +133,59 @@ export function App() {
   const lastBackPressRef = useRef(0);
   const downloadsRequestInFlightRef = useRef(false);
   const downloadsSnapshotRef = useRef('');
+  const webBuildIdRef = useRef('');
+  const activeStreamRef = useRef(activeStream);
+  activeStreamRef.current = activeStream;
+
+  useEffect(() => {
+    if (serverStatus !== 'online') return undefined;
+
+    let disposed = false;
+    let reloadTimer = null;
+    let checking = false;
+
+    const checkForTvUpdate = async () => {
+      if (disposed || checking || document.hidden) return;
+      checking = true;
+      try {
+        const status = await getServerDetailedStatus();
+        const nextBuildId = status?.webBuild?.id || '';
+        if (!nextBuildId || nextBuildId === 'embedded') return;
+
+        if (!webBuildIdRef.current) {
+          webBuildIdRef.current = nextBuildId;
+          return;
+        }
+        if (nextBuildId === webBuildIdRef.current) return;
+
+        if (activeStreamRef.current) {
+          showToast('Atualização encontrada. O Cinelar reiniciará depois da reprodução.');
+          return;
+        }
+
+        showToast('Atualização encontrada. Reiniciando o Cinelar...');
+        webBuildIdRef.current = nextBuildId;
+        if (reloadTimer) clearTimeout(reloadTimer);
+        reloadTimer = setTimeout(() => {
+          if (!disposed && !document.hidden && !activeStreamRef.current) {
+            window.location.reload();
+          }
+        }, 3500);
+      } catch (_) {
+        // Mantém a interface atual quando o computador estiver temporariamente inacessível.
+      } finally {
+        checking = false;
+      }
+    };
+
+    checkForTvUpdate();
+    const timer = setInterval(checkForTvUpdate, 60 * 1000);
+    return () => {
+      disposed = true;
+      clearInterval(timer);
+      if (reloadTimer) clearTimeout(reloadTimer);
+    };
+  }, [serverStatus, showToast]);
 
   const showToast = useCallback((msg) => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);

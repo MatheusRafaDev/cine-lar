@@ -4,7 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import zlib from 'zlib';
-import { timingSafeEqual } from 'crypto';
+import { createHash, timingSafeEqual } from 'crypto';
 import { fileURLToPath } from 'url';
 import { spawn, execFileSync } from 'child_process';
 import WebTorrent from 'webtorrent';
@@ -74,6 +74,25 @@ try {
 const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
 const WEB_DIST_DIR = process.env.CINELAR_WEB_DIR ? path.resolve(process.env.CINELAR_WEB_DIR) : path.resolve(__dirname, '..', 'react-tv-app', 'dist');
 let SAVE_PATH = path.normalize(process.env.SAVE_PATH || 'D:\\Filmes');
+
+function getWebBuildInfo() {
+    try {
+        const indexPath = path.join(WEB_DIST_DIR, 'index.html');
+        if (!fs.existsSync(indexPath)) return { id: 'embedded', available: false };
+        const index = fs.readFileSync(indexPath);
+        const stat = fs.statSync(indexPath);
+        const hash = createHash('sha256');
+        hash.update(index);
+        hash.update(String(stat.mtimeMs));
+        return {
+            id: hash.digest('hex').slice(0, 16),
+            available: true,
+            updatedAt: stat.mtime.toISOString()
+        };
+    } catch (_) {
+        return { id: 'embedded', available: false };
+    }
+}
 
 // Se config.json nao existir ainda em DATA_DIR (ex: primeira execucao no Electron), tenta herdar do diretorio local
 try {
@@ -2205,8 +2224,9 @@ const server = http.createServer(async (req, res) => {
             });
             res.end(JSON.stringify({
                 name: 'Cinelar',
-                version: '2.1.0',
+                version: '2.2.0',
                 status: 'online',
+                webBuild: getWebBuildInfo(),
                 localIp: getLocalIpAddress(),
                 port: Number(PORT),
                 savePath: SAVE_PATH,

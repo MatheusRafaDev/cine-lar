@@ -1,6 +1,6 @@
 {
   "name": "cine-lar-desktop",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Cine Lar Desktop - Plataforma Cinematografica Residencial (Electron)",
   "main": "main.js",
   "author": "Matheus Rafael",

@@ -96,7 +96,7 @@ if (Test-Path -LiteralPath $iconSrc) {
 
 $configXml = @"
 <?xml version="1.0" encoding="UTF-8"?>
-<widget xmlns:tizen="http://tizen.org/ns/widgets" xmlns="http://www.w3.org/ns/widgets" id="http://cinelar.tv/Cinelar" version="2.1.0" viewmodes="fullscreen">
+<widget xmlns:tizen="http://tizen.org/ns/widgets" xmlns="http://www.w3.org/ns/widgets" id="http://cinelar.tv/Cinelar" version="2.2.0" viewmodes="fullscreen">
     <access origin="*" subdomains="true"></access>
     <tizen:application id="AprZAARz4r.Cinelar" package="AprZAARz4r" required_version="2.3"/>
     <author href="http://192.168.15.6:8085" email="apps@cinelar.local">Cinelar</author>
