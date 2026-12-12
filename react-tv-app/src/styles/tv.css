@@ -710,6 +710,34 @@ button {
   -ms-overflow-style: none;
 }
 
+.tv-carousel-virtual-spacer {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.tv-virtual-grid {
+  position: relative;
+  display: block;
+  max-height: none;
+  overflow: visible;
+}
+
+.tv-virtual-grid-row {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: grid;
+  grid-template-columns: repeat(var(--tv-cards-visible), minmax(0, 1fr));
+  gap: var(--tv-card-gap);
+}
+
+.tv-search-results-grid.tv-virtual-grid {
+  display: block;
+  max-height: none;
+  overflow: visible;
+}
+
 .tv-carousel-track::-webkit-scrollbar {
   display: none;
 }

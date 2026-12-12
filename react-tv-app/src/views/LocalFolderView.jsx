@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { LocalMovieCard } from '../components/LocalMovieCard';
+import { VirtualMovieGrid } from '../components/VirtualMovieGrid';
 
 const LOCAL_TYPE_OPTIONS = [
   { id: 'all', label: 'Tudo' },
@@ -26,6 +27,7 @@ export function LocalFolderView({
   searchQuery = '',
   onSearchChange = () => {},
   gridRows = [],
+  gridColumns = 8,
   activeZone = 'rows',
   localFilterIndex = 0,
   rowIndex = 0,
@@ -272,22 +274,16 @@ export function LocalFolderView({
               </div>
             </div>
           )}
-          <div className="tv-fullpage-grid">
-            {gridRows.map((row, rIdx) => (
-              row.movies.map((movie, cIdx) => {
-                const isItemFocused = isRowsFocused && rowIndex === rIdx && colIndex === cIdx;
-                return (
-                  <LocalMovieCard
-                    key={movie.filePath || movie.videoPath || `${movie.id || 'local'}-${rIdx}-${cIdx}`}
-                    movie={movie}
-                    isFocused={isItemFocused}
-                    onSelect={onSelectMovie}
-                    onContextMenu={onContextMenuMovie}
-                  />
-                );
-              })
-            ))}
-          </div>
+          <VirtualMovieGrid
+            items={gridRows.flatMap(row => row.movies || [])}
+            columns={gridColumns}
+            activeZone={isRowsFocused ? activeZone : ''}
+            rowIndex={rowIndex}
+            colIndex={colIndex}
+            onSelectMovie={onSelectMovie}
+            onContextMenuMovie={onContextMenuMovie}
+            cardType="local"
+          />
         </div>
       )}
     </div>

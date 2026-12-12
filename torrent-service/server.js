@@ -5407,6 +5407,7 @@ const server = http.createServer(async (req, res) => {
                         '.js': 'application/javascript; charset=utf-8',
                         '.css': 'text/css; charset=utf-8',
                         '.json': 'application/json; charset=utf-8',
+                        '.webmanifest': 'application/manifest+json; charset=utf-8',
                         '.png': 'image/png',
                         '.jpg': 'image/jpeg',
                         '.jpeg': 'image/jpeg',
@@ -5425,7 +5426,7 @@ const server = http.createServer(async (req, res) => {
 
                     if (pathname.startsWith('/assets/')) {
                         headers['Cache-Control'] = 'public, max-age=31536000, immutable';
-                    } else if (ext === '.html') {
+                    } else if (ext === '.html' || ext === '.webmanifest') {
                         headers['Cache-Control'] = 'no-cache, no-store, must-revalidate';
                     } else {
                         headers['Cache-Control'] = 'public, max-age=86400';

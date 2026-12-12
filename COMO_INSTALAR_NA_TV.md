@@ -40,6 +40,12 @@ Sem `-Deploy`, o script apenas gera o pacote. `-Launch` exige `-Deploy`.
 - Se houver um vídeo reproduzindo, a atualização é adiada até que a reprodução termine.
 - Para o pacote Tizen, a primeira abertura usa o endereço do computador e carrega diretamente a interface atual sem precisar reinstalar o WGT a cada atualização.
 - No aplicativo desktop, as atualizações do GitHub são verificadas a cada 15 minutos quando a opção automática está ativa.
+- Catálogos e buscas usam cache com expiração; grades grandes renderizam somente as linhas próximas da área visível.
+- O cache offline do Workbox é ativado em origens seguras (HTTPS ou localhost). Navegadores de TV acessando o computador por HTTP continuam usando o cache HTTP normal e a verificação de atualização do Cinelar.
+
+## Desempenho e compatibilidade
+
+A versão TV usa TanStack Query para cache e reconexão, TanStack Virtual para listas extensas, Fuse.js para ordenar resultados de busca aproximada e Zod para validar respostas do servidor. A navegação espacial existente foi mantida para preservar o comportamento dos controles remotos Tizen.
 
 ## Controle remoto
 

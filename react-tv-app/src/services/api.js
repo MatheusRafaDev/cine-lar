@@ -1,32 +1,65 @@
 // Cinelar API Client - Conecta diretamente ao torrent-service local
+import { z } from 'zod';
+import { queryClient } from './queryClient';
+
 const DEFAULT_HOST = (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.VITE_SERVER_HOST) || '192.168.15.2';
 const DEFAULT_PORT = Number((typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.VITE_SERVER_PORT) || 8085);
 const DEFAULT_API_TOKEN = (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.VITE_API_TOKEN) || '';
-const catalogCache = new Map();
-const catalogInFlight = new Map();
+const MovieListResponseSchema = z.object({
+  movies: z.array(z.unknown()).optional(),
+  results: z.array(z.unknown()).optional()
+}).passthrough().refine(data => Array.isArray(data.movies) || Array.isArray(data.results));
+const MovieRecordSchema = z.record(z.string(), z.unknown()).refine(item => (
+  ['title', 'name', 'cleanName', 'id', 'imdb_id', 'imdbId']
+    .some(key => typeof item[key] === 'string' || typeof item[key] === 'number')
+));
+const GenreResponseSchema = z.object({
+  genres: z.array(z.object({
+    id: z.union([z.string(), z.number()]),
+    name: z.string().optional()
+  }).passthrough())
+}).passthrough();
+const ServerStatusSchema = z.object({
+  status: z.enum(['online', 'offline'])
+}).passthrough();
 
 function getCatalogCache(key, loader, ttlMs = 5 * 60 * 1000) {
-  const cached = catalogCache.get(key);
-  if (cached && Date.now() - cached.time < ttlMs) {
-    return Promise.resolve(cached.value);
-  }
-  if (catalogInFlight.has(key)) return catalogInFlight.get(key);
-
-  const requestPromise = Promise.resolve().then(loader).then(value => {
-    catalogCache.set(key, { time: Date.now(), value });
-    catalogInFlight.delete(key);
-    return value;
-  }).catch(error => {
-    catalogInFlight.delete(key);
-    throw error;
+  return queryClient.fetchQuery({
+    queryKey: ['catalog', key],
+    queryFn: loader,
+    staleTime: ttlMs,
+    gcTime: 30 * 60 * 1000
   });
-  catalogInFlight.set(key, requestPromise);
-  return requestPromise;
+}
+
+function parseMovieList(data, endpoint) {
+  const response = MovieListResponseSchema.safeParse(data);
+  if (!response.success) {
+    console.warn(`[API] Resposta inválida ao carregar títulos de ${endpoint}:`, response.error.issues);
+    return [];
+  }
+
+  const source = response.data.movies || response.data.results || [];
+  const movies = [];
+  let invalidCount = 0;
+  for (const item of source) {
+    const parsed = MovieRecordSchema.safeParse(item);
+    if (!parsed.success) {
+      invalidCount++;
+      continue;
+    }
+    const movie = normalizeMovie(parsed.data);
+    if (movie) movies.push(movie);
+  }
+  if (invalidCount > 0) {
+    console.warn(`[API] ${invalidCount} título(s) inválido(s) ignorado(s) em ${endpoint}.`);
+  }
+  return movies;
 }
 
 export function clearCatalogCache() {
-  catalogCache.clear();
-  catalogInFlight.clear();
+  queryClient.removeQueries({ queryKey: ['catalog'] });
+  queryClient.removeQueries({ queryKey: ['tv-search'] });
 }
 
 export function getStoredServerIp() {
@@ -93,8 +126,15 @@ export async function updateSavePathConfig(newPath) {
 
 export async function getServerDetailedStatus() {
   try {
-    return await request('/api/status');
-  } catch (_) {
+    const data = await request('/api/status');
+    const parsed = ServerStatusSchema.safeParse(data);
+    if (!parsed.success) {
+      console.warn('[API] Resposta de status inválida:', parsed.error.issues);
+      return { status: 'offline' };
+    }
+    return parsed.data;
+  } catch (error) {
+    console.warn('[API] Não foi possível validar o status do servidor:', error.message);
     return { status: 'offline' };
   }
 }
@@ -372,7 +412,7 @@ export async function getMovies({ genre = '', limit = 30, offset = 0 } = {}) {
         q += `&genre=${encodeURIComponent(genre)}`;
       }
       const data = await request(`/api/movies${q}`);
-      return (data.movies || []).map(normalizeMovie);
+      return parseMovieList(data, '/api/movies');
     });
   } catch (_) {
     return [];
@@ -389,7 +429,8 @@ export async function getSeries({ genre = '', limit = 30, offset = 0 } = {}) {
         q += `&genre=${encodeURIComponent(genre)}`;
       }
       const data = await request(`/api/movies${q}`);
-      return (data.movies || []).map(item => normalizeMovie({ ...item, isSeries: true, type: 'series' }));
+      return parseMovieList(data, '/api/movies (séries)')
+        .map(item => normalizeMovie({ ...item, isSeries: true, type: 'series' }));
     });
   } catch (_) {
     return [];
@@ -429,7 +470,7 @@ export async function getTrendingMovies() {
   try {
     return await getCatalogCache('trending:50', async () => {
       const data = await request('/api/movies/trending');
-      return (data.movies || []).map(normalizeMovie);
+      return parseMovieList(data, '/api/movies/trending');
     });
   } catch (_) {
     return [];
@@ -441,7 +482,12 @@ export async function getGenres() {
   try {
     return await getCatalogCache('genres', async () => {
       const data = await request('/api/genres');
-      return data.genres || [];
+      const parsed = GenreResponseSchema.safeParse(data);
+      if (!parsed.success) {
+        console.warn('[API] Resposta de gêneros inválida:', parsed.error.issues);
+        return [];
+      }
+      return parsed.data.genres;
     });
   } catch (_) {
     return [];
@@ -461,8 +507,7 @@ export function prefetchCatalogs() {
 export async function getLocalMovies(force = false) {
   try {
     const data = await request(`/api/local-movies${force ? '?force=true' : ''}`);
-    const list = data.movies || [];
-    return list.map(normalizeMovie);
+    return parseMovieList(data, '/api/local-movies');
   } catch (_) {
     return [];
   }
@@ -749,8 +794,7 @@ export async function searchMovies(query) {
   if (!query || !query.trim()) return [];
   try {
     const data = await request(`/api/movies/search?q=${encodeURIComponent(query.trim())}`);
-    const list = data.movies || data.results || [];
-    return list.map(normalizeMovie);
+    return parseMovieList(data, '/api/movies/search');
   } catch (_) {
     return [];
   }

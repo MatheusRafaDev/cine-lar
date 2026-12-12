@@ -1,6 +1,8 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import Fuse from 'fuse.js';
 import { searchMovies, getTrendingMovies, getFranchises } from '../services/api';
-import { MovieCard } from '../components/MovieCard';
+import { VirtualMovieGrid } from '../components/VirtualMovieGrid';
 import { ServerStatusPanel } from '../components/StatusStatePanel';
 
 export const KEYBOARD_ROWS = [
@@ -15,6 +17,7 @@ export function SearchView({
   searchRowIndex,
   searchColIndex,
   resultsColIndex,
+  gridColumns = 8,
   onSelectMovie,
   searchActionRef,
   serverStatus = 'checking',
@@ -22,63 +25,63 @@ export function SearchView({
   enrichMovie
 }) {
   const [query, setQuery] = useState('');
-  const [results, setResults] = useState([]);
-  const [loading, setLoading] = useState(false);
+  const [searchTerm, setSearchTerm] = useState('');
   const debounceTimerRef = useRef(null);
-  const searchSeqRef = useRef(0);
-
-  // Carrega sugestões iniciais populares quando a tela abre
-  useEffect(() => {
-    if (serverStatus !== 'online') {
-      setResults([]);
-      return;
-    }
-    getTrendingMovies().then(movies => {
-      if (movies && movies.length > 0) {
-        setResults(movies.slice(0, 18));
-      }
-    });
-  }, [serverStatus]);
-
-  const performSearch = useCallback(async (q) => {
-    const seq = ++searchSeqRef.current;
-    if (serverStatus !== 'online') {
-      setResults([]);
-      setLoading(false);
-      return;
-    }
-    if (!q || !q.trim()) {
-      setLoading(true);
-      try {
-        const trending = await getTrendingMovies();
-        if (searchSeqRef.current === seq) {
-          setResults(trending.slice(0, 18));
-        }
-      } catch (_) {
-      } finally {
-        if (searchSeqRef.current === seq) setLoading(false);
-      }
-      return;
-    }
-    setLoading(true);
-    try {
-      const [movieRes, franchiseRes] = await Promise.all([
-        searchMovies(q),
-        getFranchises({ q })
+  const normalizedSearchTerm = searchTerm.trim();
+  const trendingQuery = useQuery({
+    queryKey: ['tv-search', 'trending'],
+    queryFn: getTrendingMovies,
+    enabled: serverStatus === 'online' && !normalizedSearchTerm,
+    staleTime: 5 * 60 * 1000
+  });
+  const searchQuery = useQuery({
+    queryKey: ['tv-search', normalizedSearchTerm.toLowerCase()],
+    queryFn: async () => {
+      const [movieResults, franchiseResults] = await Promise.all([
+        searchMovies(normalizedSearchTerm),
+        getFranchises({ q: normalizedSearchTerm })
       ]);
-      if (searchSeqRef.current === seq) {
-        setResults([...(franchiseRes || []).slice(0, 6), ...(movieRes || [])]);
-      }
-    } catch (_) {
-      if (searchSeqRef.current === seq) {
-        setResults([]);
-      }
-    } finally {
-      if (searchSeqRef.current === seq) {
-        setLoading(false);
-      }
-    }
-  }, [serverStatus]);
+      const fallbackMovies = movieResults.length ? [] : await getTrendingMovies();
+      return [...(franchiseResults || []).slice(0, 6), ...movieResults, ...fallbackMovies];
+    },
+    enabled: serverStatus === 'online' && Boolean(normalizedSearchTerm),
+    staleTime: 2 * 60 * 1000,
+    retry: 0
+  });
+  const loading = normalizedSearchTerm ? searchQuery.isFetching : trendingQuery.isFetching;
+  const candidates = serverStatus !== 'online'
+    ? []
+    : normalizedSearchTerm
+      ? (searchQuery.data || [])
+      : (trendingQuery.data || []).slice(0, 18);
+  const results = useMemo(() => {
+    if (!normalizedSearchTerm || candidates.length < 2) return candidates;
+    const normalize = value => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    const indexed = candidates.map(movie => ({
+      movie,
+      searchText: normalize([
+        movie.title,
+        movie.name,
+        movie.originalTitle,
+        movie.original_title,
+        movie.subtitle
+      ].filter(Boolean).join(' '))
+    }));
+    return new Fuse(indexed, {
+      keys: ['searchText'],
+      threshold: 0.42,
+      ignoreLocation: true,
+      minMatchCharLength: 2
+    }).search(normalize(normalizedSearchTerm)).map(result => result.item.movie);
+  }, [candidates, normalizedSearchTerm]);
+  const displayResults = useMemo(
+    () => results.map(movie => enrichMovie ? enrichMovie(movie) : movie),
+    [results, enrichMovie]
+  );
+
+  const performSearch = useCallback((value) => {
+    setSearchTerm(value.trim());
+  }, []);
 
   const handleKeyPress = useCallback((k) => {
     setQuery(prev => {
@@ -209,21 +212,17 @@ export function SearchView({
                   : 'Nenhuma sugestão disponível no momento.'}
             </div>
           ) : (
-            <div className="tv-search-results-grid">
-              {results.map((rawMovie, idx) => {
-                const isCardFocused = isResultsFocused && resultsColIndex === idx;
-                const movie = enrichMovie ? enrichMovie(rawMovie) : rawMovie;
-                return (
-                  <MovieCard
-                    key={movie.id || movie.imdbId || idx}
-                    movie={movie}
-                    isFocused={isCardFocused}
-                    onSelect={onSelectMovie}
-                    onContextMenu={onSelectMovie}
-                  />
-                );
-              })}
-            </div>
+            <VirtualMovieGrid
+              items={displayResults}
+              className="tv-search-results-grid"
+              columns={gridColumns}
+              activeZone={isResultsFocused ? 'rows' : ''}
+              rowIndex={Math.floor(resultsColIndex / gridColumns)}
+              colIndex={resultsColIndex % gridColumns}
+              onSelectMovie={onSelectMovie}
+              onContextMenuMovie={onSelectMovie}
+              estimatedRowHeight={310}
+            />
           )}
         </div>
       </div>

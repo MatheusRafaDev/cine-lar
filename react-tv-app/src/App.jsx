@@ -134,8 +134,23 @@ export function App() {
   const downloadsRequestInFlightRef = useRef(false);
   const downloadsSnapshotRef = useRef('');
   const webBuildIdRef = useRef('');
+  const pendingWebUpdateRef = useRef(false);
+  const updateNoticeShownRef = useRef(false);
+  const applyPwaUpdateRef = useRef(null);
   const activeStreamRef = useRef(activeStream);
   activeStreamRef.current = activeStream;
+
+  const showToast = useCallback((msg) => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToastMessage(msg);
+    toastTimerRef.current = setTimeout(() => setToastMessage(''), 3500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (serverStatus !== 'online') return undefined;
@@ -150,24 +165,38 @@ export function App() {
       try {
         const status = await getServerDetailedStatus();
         const nextBuildId = status?.webBuild?.id || '';
-        if (!nextBuildId || nextBuildId === 'embedded') return;
-
-        if (!webBuildIdRef.current) {
-          webBuildIdRef.current = nextBuildId;
-          return;
+        if (nextBuildId && nextBuildId !== 'embedded') {
+          if (!webBuildIdRef.current) {
+            webBuildIdRef.current = nextBuildId;
+          } else if (nextBuildId !== webBuildIdRef.current) {
+            webBuildIdRef.current = nextBuildId;
+            pendingWebUpdateRef.current = true;
+          }
         }
-        if (nextBuildId === webBuildIdRef.current) return;
 
+        if (!pendingWebUpdateRef.current) return;
         if (activeStreamRef.current) {
-          showToast('Atualização encontrada. O Cinelar reiniciará depois da reprodução.');
+          if (!updateNoticeShownRef.current) {
+            updateNoticeShownRef.current = true;
+            showToast('Atualização encontrada. O Cinelar reiniciará depois da reprodução.');
+          }
           return;
         }
 
+        updateNoticeShownRef.current = false;
         showToast('Atualização encontrada. Reiniciando o Cinelar...');
-        webBuildIdRef.current = nextBuildId;
+        if (applyPwaUpdateRef.current) {
+          const applyUpdate = applyPwaUpdateRef.current;
+          applyPwaUpdateRef.current = null;
+          Promise.resolve(applyUpdate()).catch(error => {
+            console.warn('[PWA] Falha ao ativar a atualização:', error);
+          });
+          return;
+        }
         if (reloadTimer) clearTimeout(reloadTimer);
         reloadTimer = setTimeout(() => {
           if (!disposed && !document.hidden && !activeStreamRef.current) {
+            pendingWebUpdateRef.current = false;
             window.location.reload();
           }
         }, 3500);
@@ -178,26 +207,24 @@ export function App() {
       }
     };
 
+    const handleServiceWorkerUpdate = (event) => {
+      pendingWebUpdateRef.current = true;
+      applyPwaUpdateRef.current = event.detail?.applyUpdate || window.__cinelarApplyPwaUpdate || null;
+      checkForTvUpdate();
+    };
+    window.addEventListener('cinelar:sw-update', handleServiceWorkerUpdate);
+    if (window.__cinelarApplyPwaUpdate) {
+      handleServiceWorkerUpdate({ detail: { applyUpdate: window.__cinelarApplyPwaUpdate } });
+    }
     checkForTvUpdate();
     const timer = setInterval(checkForTvUpdate, 60 * 1000);
     return () => {
       disposed = true;
+      window.removeEventListener('cinelar:sw-update', handleServiceWorkerUpdate);
       clearInterval(timer);
       if (reloadTimer) clearTimeout(reloadTimer);
     };
-  }, [serverStatus, showToast]);
-
-  const showToast = useCallback((msg) => {
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    setToastMessage(msg);
-    toastTimerRef.current = setTimeout(() => setToastMessage(''), 3500);
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    };
-  }, []);
+  }, [serverStatus, showToast, Boolean(activeStream)]);
 
   // Quando aberto no navegador da Smart TV / Tizen, anuncia o receptor para receber filmes enviados do PC
   useEffect(() => {
@@ -2452,6 +2479,7 @@ export function App() {
                   nav.setColIndex(0);
                 }}
                 gridRows={favoritesGridRows}
+                gridColumns={gridColumns}
                 activeZone={nav.activeZone}
                 rowIndex={nav.rowIndex}
                 colIndex={nav.colIndex}
@@ -2502,6 +2530,7 @@ export function App() {
                   nav.setColIndex(0);
                 }}
                 gridRows={localGridRows}
+                gridColumns={gridColumns}
                 activeZone={nav.activeZone}
                 localFilterIndex={nav.localFilterIndex}
                 rowIndex={nav.rowIndex}
@@ -2579,6 +2608,7 @@ export function App() {
                 searchRowIndex={nav.searchRowIndex}
                 searchColIndex={nav.searchColIndex}
                 resultsColIndex={nav.resultsColIndex}
+                gridColumns={gridColumns}
                 onSelectMovie={handleSelectMediaItem}
                 searchActionRef={searchInputRef}
                 serverStatus={serverStatus}

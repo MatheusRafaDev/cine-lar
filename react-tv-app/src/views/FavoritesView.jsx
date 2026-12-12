@@ -1,5 +1,5 @@
 import React from 'react';
-import { MovieCard } from '../components/MovieCard';
+import { VirtualMovieGrid } from '../components/VirtualMovieGrid';
 
 const FAVORITE_FILTER_OPTIONS = [
   { id: 'all', label: 'Todos' },
@@ -23,6 +23,7 @@ export function FavoritesView({
   sortBy = 'recent',
   onChangeSort = () => {},
   gridRows = [],
+  gridColumns = 8,
   activeZone = 'rows',
   rowIndex = 0,
   colIndex = 0,
@@ -101,22 +102,15 @@ export function FavoritesView({
           </button>
         </div>
       ) : (
-        <div className="tv-fullpage-grid">
-          {gridRows.map((row, rIdx) => (
-            row.movies.map((movie, cIdx) => {
-              const isItemFocused = isRowsFocused && rowIndex === rIdx && colIndex === cIdx;
-              return (
-                <MovieCard
-                  key={movie.id || `${rIdx}-${cIdx}`}
-                  movie={movie}
-                  isFocused={isItemFocused}
-                  onSelect={onSelectMovie}
-                  onContextMenu={onContextMenuMovie}
-                />
-              );
-            })
-          ))}
-        </div>
+        <VirtualMovieGrid
+          items={gridRows.flatMap(row => row.movies || [])}
+          columns={gridColumns}
+          activeZone={isRowsFocused ? activeZone : ''}
+          rowIndex={rowIndex}
+          colIndex={colIndex}
+          onSelectMovie={onSelectMovie}
+          onContextMenuMovie={onContextMenuMovie}
+        />
       )}
     </div>
   );
